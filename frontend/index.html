@@ -6,7 +6,13 @@
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <!-- No apple-mobile-web-app-status-bar-style, on purpose (2026-11-22):
+         with black-translucent the page runs under the status bar, and iOS 26
+         blurs the top of the screen, the reader's toolbar included, with no
+         way to turn it off from the page. Left out, iOS draws a solid status
+         bar coloured from theme-color (kept in step with the screen on top by
+         App.tsx) and the page starts below it. iOS reads this tag only when
+         the app is added to the Home Screen: re-add it to pick this up. -->
     <meta name="apple-mobile-web-app-title" content="OpenReader" />
     <meta name="theme-color" content="#faf6ee" />
     <meta
@@ -44,7 +50,30 @@
         // tracking at all — size them directly off screen.width/height via
         // this custom property instead (see index.css's `display-mode:
         // standalone` rules for where it's consumed).
+        //
+        // That race only exists while the page runs under the status bar
+        // (installs from before the status-bar-style tag was removed, which
+        // keep it until re-added). With a solid status bar the page starts
+        // below it and screen.height is too tall by the bar's height, so
+        // leave --app-height unset and let the CSS fall back to 100dvh.
+        // Which mode this install is in shows as a top safe-area inset:
+        // non-zero only when the page extends under the status bar.
+        var underStatusBar = false
+        function topInset() {
+          var probe = document.createElement('div')
+          probe.style.cssText =
+            'position:fixed;top:0;left:0;visibility:hidden;pointer-events:none;padding-top:env(safe-area-inset-top)'
+          document.documentElement.appendChild(probe)
+          var inset = parseFloat(getComputedStyle(probe).paddingTop) || 0
+          probe.remove()
+          return inset
+        }
         function setAppHeight() {
+          if (topInset() > 0) underStatusBar = true
+          if (!underStatusBar) {
+            document.documentElement.style.removeProperty('--app-height')
+            return
+          }
           var portrait = window.innerWidth < window.innerHeight
           var h = portrait ? Math.max(screen.width, screen.height) : Math.min(screen.width, screen.height)
           document.documentElement.style.setProperty('--app-height', h + 'px')

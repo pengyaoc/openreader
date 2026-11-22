@@ -222,17 +222,21 @@ export default function App() {
   useEffect(() => {
     document.documentElement.dataset.theme = theme
     localStorage.setItem('reader-theme', theme)
-    document
-      .querySelector('meta[name="theme-color"]')
-      ?.setAttribute('content', theme === 'light' ? '#faf6ee' : '#16140f')
   }, [theme])
 
   // iOS standalone paints the unreachable strip below the viewport from
   // html/body's background (see index.css) — keep it in sync with whichever
   // full-screen surface is on top so that strip never shows a color seam.
+  // The solid status bar above the page takes theme-color (index.html), so
+  // it follows the same surface: --bg for the list, --bg-overlay for the
+  // reader and its chat panel.
   useEffect(() => {
     document.documentElement.dataset.surface = openArticleId ? 'reader' : 'list'
-  }, [openArticleId])
+    const color = openArticleId
+      ? theme === 'light' ? '#fffdf8' : '#100e0a'
+      : theme === 'light' ? '#faf6ee' : '#16140f'
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', color)
+  }, [openArticleId, theme])
 
   const sourcesQuery = useQuery({ queryKey: ['sources'], queryFn: api.sources })
   const llmStatusQuery = useQuery({ queryKey: ['llm-status'], queryFn: api.llmStatus })

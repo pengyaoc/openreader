@@ -3394,3 +3394,34 @@ fixed panel with it. The first open never hit this because it focuses with
 Also new: the thread fades over its top 28px instead of ending at a hard
 edge under the header. Typecheck and build pass. Chat isn't enabled in
 local dev, so this still needs a real iPhone.
+
+## 2026-11-22 — iPhone app: solid status bar, so iOS 26 stops blurring the reader's toolbar
+
+A screenshot from the iPhone Home Screen app showed the reader's top bar
+(back button, source name, the four buttons) soft and hazy while the clock
+above it was sharp. No CSS in the app blurs anything; this is iOS 26's own
+edge blur over the top of a page that runs under the status bar
+(`black-translucent`). The usual workaround, making the header a fixed
+solid box, was already true of the reader (`.reader-overlay` is fixed,
+opaque, full-screen) and didn't help.
+
+Change: `apple-mobile-web-app-status-bar-style` is gone from `index.html`.
+iOS then draws a solid status bar coloured from `theme-color` and starts
+the page below it. `theme-color` now follows the screen on top as well as
+the theme (`#faf6ee`/`#16140f` for the list, `#fffdf8`/`#100e0a` for the
+reader and chat), so the bar matches what's under it.
+
+The 2026-08-20 height fix (`--app-height` from `screen.height`) assumed the
+page covered the whole screen; with a solid status bar that would be too
+tall by the bar. `setAppHeight` now probes `env(safe-area-inset-top)`: only
+when it's non-zero (page under the status bar, i.e. an install from before
+this change) does it set `--app-height`; otherwise the CSS falls back to
+`100dvh`.
+
+Not verified on a device: there's no iOS simulator here and the effect
+can't be reproduced in a desktop browser. Other projects report the same
+change, none device-confirmed (jmedzen/mdWebview#35). iOS reads the tag
+only at install, so the Home Screen app must be deleted and re-added. To
+check: the toolbar is sharp, the status bar matches the list and reader
+colours in both themes, and nothing at the bottom (chat input, article
+end, sidebar) is cut off or leaves a gap.
