@@ -3463,3 +3463,18 @@ is the article; no match falls back to the heuristic. The Verge uses
 keep it. Live config backed up to `feeds.yaml.bak-20261122-verge` before
 the edit. Verified live: the Philippines article hydrated on open to its
 full 1,221 words.
+
+## 2026-11-29 — 13ft removed
+
+Tested from the VM against one fresh article on each of 23 paywalled
+sites (browser fetch vs Googlebot fetch vs 13ft): the Googlebot trick got
+past nothing. NYT, WSJ, Bloomberg, FT, Forbes, The Atlantic, Haaretz and
+the Washington Post refuse the VM outright (401/403, DataDome on NYT), and
+the open sites return the same text to a plain fetch. The only real gain
+was Medium, via 13ft's Freedium fallback. Not worth an open-proxy-shaped
+service, so it's gone: on the VM, `13ft.service` (stopped, disabled, unit
+deleted), `/etc/apache2/service-locations/13ft.conf` (configtest OK,
+Apache reloaded), `/opt/13ft` and the `thirteenft` user; in the repo,
+`scripts/deploy_13ft.sh`, `deploy/13ft/` and `THIRTEENFT_ALLOWED_EMAILS`.
+OpenReader never called it, so no app change. The bookmarklet above now
+lands on a 404.
