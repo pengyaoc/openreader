@@ -640,6 +640,23 @@ def test_update_source_edits_title_folder_and_url(client):
     assert "fetch_full_text: true" in config_yaml
 
 
+def test_update_source_keeps_yaml_only_content_selector(client):
+    # The source form has no content_selector field, so saving it must not
+    # drop one set in YAML.
+    yaml = client.get("/api/config").json()["yaml"]
+    yaml = yaml.replace("  url: https://x/feed\n", "  url: https://x/feed\n  content_selector: div.body-block\n", 1)
+    assert client.put("/api/config", json={"yaml": yaml}).status_code == 200
+    source_id = client.get("/api/sources").json()[0]["id"]
+    assert client.get(f"/api/sources/{source_id}").json()["content_selector"] == "div.body-block"
+
+    resp = client.put(
+        f"/api/sources/{source_id}",
+        json={"title": "Renamed", "folder": "Test", "url": "https://x/feed", "fetch_full_text": True, "rules": []},
+    )
+    assert resp.status_code == 200
+    assert "content_selector: div.body-block" in client.get("/api/config").json()["yaml"]
+
+
 def test_update_source_ignores_key_and_type_in_request_body(client):
     # key/type are identity, locked to the existing entry regardless of
     # what the request sends — changing either would orphan dedup/history.
@@ -1163,7 +1180,7 @@ def test_refresh_responds_without_waiting_for_hydration(client, monkeypatch):
 
     calls = []
     monkeypatch.setattr(refresh_api, "refresh_all", lambda conn, sources, **kw: calls.append(kw) or {"sources": []})
-    monkeypatch.setattr(refresh_api, "hydrate_in_background", lambda db, scope: calls.append(scope))
+    monkeypatch.setattr(refresh_api, "hydrate_in_background", lambda db, scope, selectors=None: calls.append(scope))
 
     assert client.post("/api/refresh").status_code == 200
     assert calls[0]["hydrate"] is False

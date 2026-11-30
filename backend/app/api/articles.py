@@ -96,7 +96,12 @@ def _load_article(conn: sqlite3.Connection, user_id: int | None, article_id: int
         fetch_full_text = (
             source_cfg.fetch_full_text if source_cfg else config.defaults.fetch_full_text
         )
-        result = hydrate_article(conn, article_id, fetch_full_text)
+        result = hydrate_article(
+            conn,
+            article_id,
+            fetch_full_text,
+            content_selector=source_cfg.content_selector if source_cfg else None,
+        )
         _refresh_hydration_fields(conn, article, result)
     return article
 

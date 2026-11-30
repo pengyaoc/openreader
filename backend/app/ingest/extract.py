@@ -41,10 +41,16 @@ def _resolve_urls(node, base_url: str) -> None:
             a.attrs["href"] = urljoin(base_url, href)
 
 
-def extract_readable(html: str, base_url: str | None = None) -> str:
+def extract_readable(
+    html: str, base_url: str | None = None, content_selector: str | None = None
+) -> str:
     """Returns sanitized HTML of the best-guess main content block, or ''
     if no plausible article body is found. When base_url is given, relative
-    image/link URLs are resolved against it."""
+    image/link URLs are resolved against it.
+
+    content_selector (a source's config): when it matches something with
+    text, the article is every match, in page order, instead of the
+    heuristic's pick."""
     tree = HTMLParser(html)
     if tree.body is None:
         return ""
@@ -52,6 +58,14 @@ def extract_readable(html: str, base_url: str | None = None) -> str:
     for tag in _NOISE_TAGS:
         for node in tree.css(tag):
             node.decompose()
+
+    if content_selector:
+        matches = [n for n in tree.css(content_selector) if n.text(deep=True).strip()]
+        if matches:
+            if base_url:
+                for node in matches:
+                    _resolve_urls(node, base_url)
+            return sanitize_html("".join(node.html or "" for node in matches))
 
     best = None
     best_score = 0

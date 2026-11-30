@@ -621,7 +621,7 @@ def refresh_all(
     # single-source refresh (?source=key) doesn't also hydrate backlog on
     # every other source.
     if hydrate:
-        hydrate_pending(conn, hydration_scope(to_refresh))
+        hydrate_pending(conn, hydration_scope(to_refresh), content_selectors=content_selectors(to_refresh))
 
     elapsed_ms = int((time.monotonic() - started) * 1000)
     return {"elapsed_ms": elapsed_ms, "sources": reports}
@@ -630,6 +630,11 @@ def refresh_all(
 def hydration_scope(sources: list[Source]) -> dict[str, bool]:
     """Source key -> fetch_full_text, the argument hydrate_pending takes."""
     return {s.key: s.fetch_full_text for s in sources}
+
+
+def content_selectors(sources: list[Source]) -> dict[str, str]:
+    """Source key -> content_selector, for the sources that set one."""
+    return {s.key: s.content_selector for s in sources if s.content_selector}
 
 
 def reconcile_read_state(conn: sqlite3.Connection, config: Config) -> int:

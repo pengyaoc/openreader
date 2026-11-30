@@ -94,6 +94,7 @@ async def get_source(request: Request) -> JSONResponse:
             "query": cfg_source.query,
             "mailbox_folder": cfg_source.mailbox_folder,
             "item_selector": cfg_source.item_selector,
+            "content_selector": cfg_source.content_selector,
             "fetch_full_text": cfg_source.fetch_full_text,
             "rules": [
                 {"action": r.action, "field": r.field, "pattern": r.pattern}
@@ -140,7 +141,9 @@ async def update_source(request: Request) -> JSONResponse:
         return JSONResponse({"error": "source not in current config"}, status_code=404)
 
     body = await request.json()
-    body = {**body, "key": existing.key, "type": existing.type}
+    # content_selector is YAML-only (the form has no field for it), so an
+    # edit that doesn't send one keeps the existing value.
+    body = {"content_selector": existing.content_selector, **body, "key": existing.key, "type": existing.type}
 
     try:
         rules = [msgspec.convert(r, type=Rule, strict=False) for r in body.get("rules", [])]

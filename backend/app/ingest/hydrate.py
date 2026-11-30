@@ -14,6 +14,7 @@ Two entry points:
 from __future__ import annotations
 
 import concurrent.futures
+import re
 import sqlite3
 import threading
 import traceback
@@ -29,6 +30,33 @@ from app.ingest.extract import extract_readable
 from app.ingest.textutil import EXCERPT_LIMIT, plain_text_excerpt, proxy_image_urls
 
 _SUBSTANTIAL_LEN = 600
+
+# Feeds like The Verge's send a ~150-word teaser that ends "… Read the full
+# story at The Verge.", about 1,700 characters of HTML: over
+# _SUBSTANTIAL_LEN, so it used to count as the article. Content this short
+# (as text) that ends in a read-more line is a teaser and still gets fetched.
+_TEASER_TEXT_LEN = 2000
+# SQL pre-filter for the batch: HTML longer than this can't hold a teaser
+# under _TEASER_TEXT_LEN of text worth checking in Python.
+_TEASER_SCAN_LEN = 8000
+_TEASER_TAIL = re.compile(
+    r"(?i)(read the (full|rest of the) (story|article|post)|continue reading|keep reading|read more)\b[^.!?]{0,80}[.!?]?\s*$"
+)
+_TAG = re.compile(r"<[^>]+>")
+
+
+def needs_full_text(content_html: str | None) -> bool:
+    """Whether the feed's stored content is too little to be the article:
+    empty, under _SUBSTANTIAL_LEN of HTML, or a short teaser ending in a
+    read-more line."""
+    if not content_html or len(content_html) < _SUBSTANTIAL_LEN:
+        return True
+    if len(content_html) > _TEASER_SCAN_LEN:
+        return False
+    text = " ".join(_TAG.sub(" ", content_html).split())
+    return len(text) < _TEASER_TEXT_LEN and bool(_TEASER_TAIL.search(text))
+
+
 Fetcher = Callable[[str, float], str]
 
 # Same reasoning as refresh.py's _RSS_FETCH_CONCURRENCY: bounded overlap of
@@ -78,7 +106,9 @@ def _client_fetcher(client: httpx.Client) -> Fetcher:
     return fetch
 
 
-def fetch_and_extract(url: str, timeout: float, fetcher: Fetcher | None = None) -> str:
+def fetch_and_extract(
+    url: str, timeout: float, fetcher: Fetcher | None = None, content_selector: str | None = None
+) -> str:
     """Pure network + parsing step, no DB — the part of hydration that's
     safe to run concurrently across a thread pool. Returns "" (never
     raises) on any failure, mirroring hydrate_article's existing
@@ -86,7 +116,9 @@ def fetch_and_extract(url: str, timeout: float, fetcher: Fetcher | None = None) 
     fetcher = fetcher or _default_fetcher
     try:
         page_html = fetcher(url, timeout)
-        return proxy_image_urls(extract_readable(page_html, base_url=url))
+        return proxy_image_urls(
+            extract_readable(page_html, base_url=url, content_selector=content_selector)
+        )
     except Exception:  # noqa: BLE001 — any failure falls back to the excerpt
         return ""
 
@@ -97,6 +129,7 @@ def hydrate_article(
     fetch_full_text: bool,
     fetcher: Fetcher | None = None,
     timeout: float = 5.0,
+    content_selector: str | None = None,
 ) -> dict:
     """Returns {"content_html": str} — either the existing/hydrated content,
     or "" to signal the caller should fall back to the stored excerpt."""
@@ -112,14 +145,14 @@ def hydrate_article(
     if hydrated_at is not None or hydrate_failed_at is not None:
         return {"content_html": content_html or ""}
 
-    if content_html and len(content_html) >= _SUBSTANTIAL_LEN:
+    if not needs_full_text(content_html):
         return {"content_html": content_html}
 
     if not fetch_full_text or not url:
         return {"content_html": content_html or ""}
 
     now = datetime.now(UTC).isoformat()
-    extracted = fetch_and_extract(url, timeout, fetcher)
+    extracted = fetch_and_extract(url, timeout, fetcher, content_selector)
 
     if not extracted:
         conn.execute(
@@ -142,6 +175,7 @@ def hydrate_pending(
     limit: int = _HYDRATE_BATCH_LIMIT,
     timeout: float = 5.0,
     fetcher: Fetcher | None = None,
+    content_selectors: dict[str, str] | None = None,
 ) -> int:
     """Batch counterpart to hydrate_article, called at the end of a refresh
     so article bodies are usually already in SQLite by the time a user
@@ -154,9 +188,13 @@ def hydrate_pending(
     per-source config falling back to config.defaults.fetch_full_text).
     Sources not in the map, or mapped to False, are skipped entirely.
 
+    content_selectors maps source key -> that source's content_selector,
+    for the sources that have one.
+
     Returns the number of articles successfully hydrated (failures and
     skips aren't counted).
     """
+    content_selectors = content_selectors or {}
     eligible_keys = [k for k, v in source_fetch_full_text.items() if v]
     if not eligible_keys:
         return 0
@@ -169,13 +207,18 @@ def hydrate_pending(
         )
         with client:
             return hydrate_pending(
-                conn, source_fetch_full_text, limit=limit, timeout=timeout, fetcher=_client_fetcher(client)
+                conn,
+                source_fetch_full_text,
+                limit=limit,
+                timeout=timeout,
+                fetcher=_client_fetcher(client),
+                content_selectors=content_selectors,
             )
 
     placeholders = ", ".join("?" for _ in eligible_keys)
     rows = conn.execute(
         f"""
-        SELECT a.id, a.url
+        SELECT a.id, a.url, a.content_html, s.key
         FROM articles a
         JOIN sources s ON s.id = a.source_id
         WHERE a.origin = 'feed'
@@ -184,10 +227,10 @@ def hydrate_pending(
           AND (a.content_html IS NULL OR length(a.content_html) < ?)
           AND s.key IN ({placeholders})
         ORDER BY a.published_at DESC
-        LIMIT ?
         """,
-        [_SUBSTANTIAL_LEN, *eligible_keys, limit],
+        [_TEASER_SCAN_LEN, *eligible_keys],
     ).fetchall()
+    rows = [(i, u, k) for i, u, html, k in rows if needs_full_text(html)][:limit]
     if not rows:
         return 0
 
@@ -201,8 +244,8 @@ def hydrate_pending(
     hydrated = 0
     with concurrent.futures.ThreadPoolExecutor(max_workers=_HYDRATE_CONCURRENCY) as pool:
         futures = {
-            pool.submit(fetch_and_extract, url, timeout, fetcher): article_id
-            for article_id, url in rows
+            pool.submit(fetch_and_extract, url, timeout, fetcher, content_selectors.get(key)): article_id
+            for article_id, url, key in rows
             if url
         }
         for fut in concurrent.futures.as_completed(futures):
@@ -236,9 +279,16 @@ def hydrate_pending(
 _background_lock = threading.Lock()
 _background_running = False
 _background_queued: dict[str, bool] | None = None
+# Each source's content_selector, from the latest call. Config, not scope:
+# the newest values win rather than being merged.
+_background_selectors: dict[str, str] = {}
 
 
-def hydrate_in_background(db_path: str | Path, source_fetch_full_text: dict[str, bool]) -> None:
+def hydrate_in_background(
+    db_path: str | Path,
+    source_fetch_full_text: dict[str, bool],
+    content_selectors: dict[str, str] | None = None,
+) -> None:
     """Runs hydrate_pending on a daemon thread with its own connection and
     returns at once. Used by POST /api/refresh (2026-10-17) so the response,
     and the new articles in the list, don't wait on up to 100 page fetches.
@@ -251,10 +301,11 @@ def hydrate_in_background(db_path: str | Path, source_fetch_full_text: dict[str,
     If the process stops mid-batch nothing is lost: hydrate_pending writes
     each article as it finishes, and the next refresh picks up the ones it
     hadn't reached."""
-    global _background_running, _background_queued
+    global _background_running, _background_queued, _background_selectors
     if not any(source_fetch_full_text.values()):
         return
     with _background_lock:
+        _background_selectors = dict(content_selectors or {})
         if _background_running:
             queued = _background_queued or {}
             _background_queued = {
@@ -278,7 +329,9 @@ def _run_background_hydration(db_path: str | Path, scope: dict[str, bool]) -> No
         try:
             conn = connect(db_path)
             try:
-                hydrate_pending(conn, scope)
+                with _background_lock:
+                    selectors = _background_selectors
+                hydrate_pending(conn, scope, content_selectors=selectors)
             finally:
                 conn.close()
         except Exception:  # noqa: BLE001 — a background batch must not die silently

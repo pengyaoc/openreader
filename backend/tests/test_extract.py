@@ -74,3 +74,38 @@ def test_extract_leaves_already_absolute_urls_untouched():
     """
     result = extract_readable(html, base_url="https://blog.example.com/posts/1")
     assert 'src="https://cdn.example.com/photo.png"' in result
+
+
+# Shaped like a page that wraps each paragraph in its own block (The
+# Verge): the heuristic alone would pick the outer wrapper, "Top stories"
+# included.
+_BLOCK_PER_PARAGRAPH = """<html><body><div class="page">
+  <div class="lede"><p>Follow this topic for posts in your daily email digest and feed.</p></div>
+  <div class="body">
+    <div class="body-block"><p>Opening paragraph of the story, long enough to count as prose.</p></div>
+    <div class="ad"><p>Advertiser content that sits between the story's paragraphs.</p></div>
+    <div class="body-block"><p>Closing paragraph of the story, also long enough to count.</p></div>
+  </div>
+  <div class="top-stories"><p>Another headline from the site that is not part of this story.</p></div>
+</div></body></html>"""
+
+
+def test_extract_content_selector_keeps_every_match_in_order():
+    result = extract_readable(_BLOCK_PER_PARAGRAPH, content_selector="div.body-block")
+    assert result.index("Opening paragraph") < result.index("Closing paragraph")
+    assert "Advertiser content" not in result
+    assert "Another headline" not in result
+    assert "daily email digest" not in result
+
+
+def test_extract_content_selector_resolves_relative_urls():
+    html = '<html><body><div class="b"><p>Text with <a href="/x">a link</a> and <img src="/i.png"></p></div></body></html>'
+    result = extract_readable(html, base_url="https://site.example/a/b", content_selector="div.b")
+    assert 'href="https://site.example/x"' in result
+    assert 'src="https://site.example/i.png"' in result
+
+
+def test_extract_content_selector_without_a_match_falls_back_to_the_heuristic():
+    html = (FIXTURES / "article_page.html").read_text()
+    result = extract_readable(html, content_selector="div.no-such-class")
+    assert "first real paragraph" in result

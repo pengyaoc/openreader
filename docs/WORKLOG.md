@@ -3425,3 +3425,41 @@ only at install, so the Home Screen app must be deleted and re-added. To
 check: the toolbar is sharp, the status bar matches the list and reader
 colours in both themes, and nothing at the bottom (chat input, article
 end, sidebar) is cut off or leaves a gap.
+
+## 2026-11-22 — 13ft on the VM; full text for The Verge
+
+**13ft.** Deployed [13ft](https://github.com/wasi-master/13ft) at
+`/13ft/` with the README's "standard Python script" install
+(`scripts/deploy_13ft.sh`, files in `deploy/13ft/`): pinned clone in
+`/opt/13ft`, a venv, `portable.py` under a system `13ft.service` as user
+`thirteenft`, bound to 127.0.0.1:5003. Upstream hardcodes root paths
+(`/status`, `/`, `/favicon.ico`); `patch_prefix.py` rewrites them for
+`/13ft` and fails the deploy if upstream changes shape. Apache
+(`service-locations/13ft.conf`) gates it with Google login for the emails
+in `THIRTEENFT_ALLOWED_EMAILS` (deploy.env), since an open 13ft is an open
+fetch proxy. Bookmarklet:
+`javascript:(()=>{location.href='https://pengyaochen.com/13ft/'+location.href})()`
+(not `encodeURIComponent`: Apache 404s encoded slashes).
+
+**Not wired into OpenReader.** Compared feed / direct fetch / 13ft on
+recent articles of every source whose feed is truncated: 13ft never
+returned more than a direct fetch. Substack paid posts are cut server-side
+(neither gets past the preview); The Verge serves the whole article in its
+HTML, its paywall runs only in the browser. If 13ft is ever wired in, call
+it on 127.0.0.1:5003 directly, not through Apache.
+
+**The Verge.** `fetch_full_text: true` alone did nothing: hydration only
+fetched articles with under 600 chars of stored HTML, and The Verge's RSS
+teaser (~150 words ending "Read the full story at The Verge.") is ~1,700.
+`needs_full_text()` now also treats short text (<2,000 chars) ending in a
+read-more line as a teaser. And the generic extractor picked the page-wide
+wrapper (menus, "Top Stories"), because The Verge wraps each paragraph in
+its own div. A tighter heuristic (smallest container with 80% of the text)
+fixed that but, over 41 recently hydrated pages, also dropped real content
+elsewhere (arXiv title/authors, project-page sections), so instead sources
+get an optional YAML-only `content_selector`: every match, in page order,
+is the article; no match falls back to the heuristic. The Verge uses
+`div.duet--article--article-body-component`. Source edits from the form
+keep it. Live config backed up to `feeds.yaml.bak-20261122-verge` before
+the edit. Verified live: the Philippines article hydrated on open to its
+full 1,221 words.

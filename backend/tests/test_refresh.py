@@ -73,7 +73,7 @@ def test_refresh_all_hydrates_eligible_sources_articles(tmp_path, monkeypatch):
 
     calls = []
 
-    def fake_fetch_and_extract(url, timeout, fetcher=None):
+    def fake_fetch_and_extract(url, timeout, fetcher=None, content_selector=None):
         calls.append(url)
         return "<p>" + ("hydrated word " * 100) + "</p>"
 

@@ -55,6 +55,13 @@ class Source(msgspec.Struct, frozen=True, kw_only=True):
     # containers). None means auto-detect on every refresh — see
     # connectors/webpage.py; the web feed builder UI always saves one.
     item_selector: str | None = None
+    # Full-text hydration only: CSS selector for the article body on the
+    # source's own pages. Every match is kept, in page order, so a site that
+    # wraps each paragraph in its own block (The Verge) can be named by that
+    # block's class. None, or no match on a page, falls back to the generic
+    # density heuristic in ingest/extract.py. Set in YAML only; the source
+    # form keeps whatever is there.
+    content_selector: str | None = None
     poll_interval_minutes: int | None = None
     fetch_full_text: bool = False
     rules: list[Rule] = msgspec.field(default_factory=list)

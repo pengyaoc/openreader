@@ -65,7 +65,7 @@ def _app(tmp_path, hours=12):
 def fake_refresh(monkeypatch):
     calls = []
     monkeypatch.setattr(refresh_api, "refresh_all", lambda conn, sources, **kw: calls.append(kw) or {"sources": []})
-    monkeypatch.setattr(refresh_api, "hydrate_in_background", lambda db, scope: None)
+    monkeypatch.setattr(refresh_api, "hydrate_in_background", lambda db, scope, selectors=None: None)
     return calls
 
 

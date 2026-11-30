@@ -282,7 +282,7 @@ def test_hydrate_in_background_hydrates_on_its_own_connection(tmp_path, monkeypa
     init_schema(conn)
     _seed_feed_articles(conn, 3)
     monkeypatch.setattr(
-        hydrate_module, "fetch_and_extract", lambda url, timeout, fetcher=None: "<p>full body</p>"
+        hydrate_module, "fetch_and_extract", lambda url, timeout, fetcher=None, content_selector=None: "<p>full body</p>"
     )
 
     hydrate_module.hydrate_in_background(db_path, {"s1": True})
@@ -329,3 +329,63 @@ def test_hydrate_in_background_does_nothing_without_eligible_sources(tmp_path):
 
     hydrate_module.hydrate_in_background(tmp_path / "missing.db", {"s1": False})
     assert hydrate_module._background_running is False
+
+
+# ------------------------------- teasers ------------------------------------
+# A feed teaser over _SUBSTANTIAL_LEN that ends in a read-more line (The
+# Verge's RSS) is not the article and still gets fetched.
+
+_TEASER = (
+    "<p>" + "A sentence from the opening of the story that the feed includes. " * 20 + "…</p>"
+    "<p>Read the full story at The Verge.</p>"
+)
+
+
+def test_needs_full_text_tells_teasers_from_articles():
+    from app.ingest.hydrate import needs_full_text
+
+    assert len(_TEASER) > 600
+    assert needs_full_text(_TEASER)
+    assert needs_full_text("")
+    assert needs_full_text("<p>short</p>")
+    article = "<p>" + "A real paragraph of a full article in the feed. " * 60 + "</p>"
+    assert not needs_full_text(article)
+    # A long article that happens to end with a read-more link is the article.
+    assert not needs_full_text(article + "<p>Read more</p>")
+
+
+def test_hydrate_fetches_when_content_is_a_teaser(tmp_path):
+    conn = connect(tmp_path / "reader.db")
+    init_schema(conn)
+    article_id = seed_article(conn, content_html=_TEASER)
+    page_html = (FIXTURES / "article_page.html").read_text()
+
+    result = hydrate_article(conn, article_id, fetch_full_text=True, fetcher=lambda u, t: page_html)
+
+    assert "first real paragraph" in result["content_html"]
+
+
+def test_hydrate_pending_fetches_teasers_with_the_source_content_selector(tmp_path):
+    conn = connect(tmp_path / "reader.db")
+    init_schema(conn)
+    source_id = seed_source(conn, "verge")
+    article_id = seed_pending_article(conn, source_id, "g1")
+    conn.execute("UPDATE articles SET content_html = ? WHERE id = ?", (_TEASER, article_id))
+    conn.commit()
+    page_html = (
+        '<html><body><div class="nav-ish"><p>Menu text long enough to count as a paragraph here.</p></div>'
+        '<div class="blk"><p>Body paragraph one, long enough to count as prose.</p></div>'
+        '<div class="blk"><p>Body paragraph two, long enough to count as prose.</p></div></body></html>'
+    )
+
+    hydrated = hydrate_pending(
+        conn,
+        {"verge": True},
+        fetcher=lambda url, timeout: page_html,
+        content_selectors={"verge": "div.blk"},
+    )
+
+    assert hydrated == 1
+    content = conn.execute("SELECT content_html FROM articles WHERE id = ?", (article_id,)).fetchone()[0]
+    assert "Body paragraph one" in content and "Body paragraph two" in content
+    assert "Menu text" not in content

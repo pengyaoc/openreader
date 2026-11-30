@@ -9,7 +9,7 @@ from app.api._common import AnonymousUserError, require_user_id
 from app.connectors import imap as imap_connector
 from app.db import run_off_thread
 from app.ingest.hydrate import hydrate_in_background
-from app.ingest.refresh import hydration_scope, refresh_all
+from app.ingest.refresh import content_selectors, hydration_scope, refresh_all
 
 
 async def refresh(request: Request) -> JSONResponse:
@@ -79,6 +79,6 @@ async def _refresh(app, only_key: str | None) -> dict:
     # the hydration finish on its own thread. Same scope as before: only the
     # sources this refresh covered.
     refreshed = [s for s in config.sources if only_key is None or s.key == only_key]
-    hydrate_in_background(app.state.db_path, hydration_scope(refreshed))
+    hydrate_in_background(app.state.db_path, hydration_scope(refreshed), content_selectors(refreshed))
 
     return report
