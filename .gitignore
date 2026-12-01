@@ -36,3 +36,6 @@ __pycache__/
 .claude/settings.local.json
 
 .superpowers/
+
+# Playwright MCP screenshots and console logs from browser checks
+.playwright-mcp/
