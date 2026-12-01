@@ -11,8 +11,6 @@ interface Props {
   onRefresh: () => void
   refreshing: boolean
   onOpenConfig: () => void
-  theme: 'dark' | 'light'
-  onToggleTheme: () => void
   mobileOpen: boolean
   onCloseMobile: () => void
   onMarkAllRead: (sourceId: number) => void
@@ -47,8 +45,6 @@ export function Sidebar({
   onRefresh,
   refreshing,
   onOpenConfig,
-  theme,
-  onToggleTheme,
   mobileOpen,
   onCloseMobile,
   onMarkAllRead,
@@ -111,13 +107,6 @@ export function Sidebar({
               />
             </svg>
             <span className="sidebar__brand-name">OpenReader</span>
-            <button
-              className="theme-toggle"
-              onClick={onToggleTheme}
-              title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-            >
-              {theme === 'dark' ? '☀' : '☾'}
-            </button>
           </div>
         )}
 

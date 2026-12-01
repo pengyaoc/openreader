@@ -213,30 +213,12 @@ export default function App() {
     setNotice(message)
     noticeTimerRef.current = setTimeout(() => setNotice(null), 3200)
   }, [])
-  // Not namespaced per account, deliberately: dark/light is a property of
-  // the device and the light you're reading in, not of who's signed in.
-  const [theme, setTheme] = useState<'dark' | 'light'>(
-    () => (localStorage.getItem('reader-theme') === 'dark' ? 'dark' : 'light'),
-  )
-
-  useEffect(() => {
-    document.documentElement.dataset.theme = theme
-    localStorage.setItem('reader-theme', theme)
-  }, [theme])
-
   // iOS standalone paints the unreachable strip below the viewport from
   // html/body's background (see index.css) — keep it in sync with whichever
   // full-screen surface is on top so that strip never shows a color seam.
-  // The solid status bar above the page takes theme-color (index.html), so
-  // it follows the same surface: --bg for the list, --bg-overlay for the
-  // reader and its chat panel.
   useEffect(() => {
     document.documentElement.dataset.surface = openArticleId ? 'reader' : 'list'
-    const color = openArticleId
-      ? theme === 'light' ? '#fffdf8' : '#100e0a'
-      : theme === 'light' ? '#faf6ee' : '#16140f'
-    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', color)
-  }, [openArticleId, theme])
+  }, [openArticleId])
 
   const sourcesQuery = useQuery({ queryKey: ['sources'], queryFn: api.sources })
   const llmStatusQuery = useQuery({ queryKey: ['llm-status'], queryFn: api.llmStatus })
@@ -625,8 +607,6 @@ export default function App() {
         onRefresh={() => refreshMutation.mutate()}
         refreshing={refreshMutation.isPending}
         onOpenConfig={() => setSettings('list')}
-        theme={theme}
-        onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
         mobileOpen={mobileSidebarOpen}
         onCloseMobile={() => setMobileSidebarOpen(false)}
         onMarkAllRead={(sourceId) => markAllReadMutation.mutate(sourceId)}

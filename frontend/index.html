@@ -10,22 +10,17 @@
          with black-translucent the page runs under the status bar, and iOS 26
          blurs the top of the screen, the reader's toolbar included, with no
          way to turn it off from the page. Left out, iOS draws a solid status
-         bar coloured from theme-color (kept in step with the screen on top by
-         App.tsx) and the page starts below it. iOS reads this tag only when
+         bar coloured from theme-color (the list and the reader share
+         one background, so it is a single fixed colour) and the page starts
+         below it. iOS reads this tag only when
          the app is added to the Home Screen: re-add it to pick this up. -->
     <meta name="apple-mobile-web-app-title" content="OpenReader" />
-    <meta name="theme-color" content="#faf6ee" />
+    <meta name="theme-color" content="#fffdf8" />
     <meta
       name="viewport"
       content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover"
     />
     <title>OpenReader</title>
-    <script>
-      (function () {
-        var t = localStorage.getItem('reader-theme')
-        document.documentElement.dataset.theme = t === 'dark' ? 'dark' : 'light'
-      })()
-    </script>
     <script>
       ;(function () {
         // Root-cause fix — standalone-PWA gap after resume/cold-launch

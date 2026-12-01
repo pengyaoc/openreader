@@ -3478,3 +3478,19 @@ Apache reloaded), `/opt/13ft` and the `thirteenft` user; in the repo,
 `scripts/deploy_13ft.sh`, `deploy/13ft/` and `THIRTEENFT_ALLOWED_EMAILS`.
 OpenReader never called it, so no app change. The bookmarklet above now
 lands on a 404.
+## 2026-11-30 — Light only; list, sidebar and reader share one paper
+
+Feedback: drop the dark theme; the day theme's home page looked darker
+than the article view, which was the preferred look. The dark palette,
+the ☾/☀ toggle and the `reader-theme` localStorage key are gone. The list
+was on `#faf6ee` with a `#f2ecdd` sidebar while the reader used
+`#fffdf8`; now `--bg` equals `--bg-overlay` (`#fffdf8`), the sidebar uses
+`--bg` too (only its border separates it), and `--bg-raised`/`--bg-hover`
+each moved one step lighter. With one background for both surfaces,
+theme-color (iPhone status bar) and the manifest are a fixed `#fffdf8`.
+
+Also: the list header was shorter than the reader toolbar (50px vs 61px
+on desktop, 57px vs 53px on phone), so the bar jumped when an article
+opened. Both, and the sidebar's brand row, now take `--bar-height` (61px,
+57px on phone, plus the safe-area inset there). In the signed-out demo
+the banner still sits above the list header only.

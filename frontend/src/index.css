@@ -1,58 +1,16 @@
 /* ---------------------------------------------------------------------
-   Reader — "reading room" aesthetic: warm charcoal, amber signal accent,
+   Reader — "reading room" aesthetic: warm paper, amber signal accent,
    a literary serif for titles/body against a crisp grotesk for UI chrome.
-   Dark-first: this is a tool for long, low-glare reading sessions.
    ------------------------------------------------------------------ */
 
 :root {
-  --bg: #16140f;
-  --bg-raised: #1c1912;
-  --bg-hover: #221e16;
-  --bg-overlay: #100e0a;
-  --line: rgba(237, 231, 218, 0.09);
-  --line-strong: rgba(237, 231, 218, 0.16);
-
-  --ink: #ede7da;
-  --ink-dim: #a89f8c;
-  --ink-faint: #6f6858;
-
-  --amber: #e08a3e;
-  --amber-dim: #b5713a;
-  --amber-wash: rgba(224, 138, 62, 0.14);
-
-  --violet: #9a86e0;
-  --violet-wash: rgba(154, 134, 224, 0.16);
-
-  --red: #d96a5f;
-  --green: #7fae6f;
-
-  /* Every text stack ends in a CJK-native companion (Noto Sans/Serif SC)
-     before the generic fallback — Newsreader/Archivo have no CJK glyphs, so
-     without this the browser cross-font-falls-back to whatever the OS
-     happens to pick, which looks inconsistent across platforms.
-     All self-hosted from the @fontsource packages imported in main.tsx
-     (2026-10-27), not Google Fonts. Noto Sans SC loads after first paint
-     (see main.tsx), so PingFang SC stands in for CJK text until it does.
-     Keep display text at normal width: the self-hosting migration's
-     explicit 125% stretch made headings wider than the previous rendering. */
-  --font-display: 'Archivo Variable', 'Noto Sans SC', 'PingFang SC', sans-serif;
-  --display-stretch: 100%;
-  --font-ui: 'Archivo Variable', 'Noto Sans SC', 'PingFang SC', -apple-system, sans-serif;
-  --font-read: 'Hanken Grotesk Variable', 'Noto Sans SC', 'PingFang SC', -apple-system, sans-serif;
-  --font-mono: 'JetBrains Mono', 'Noto Sans SC', 'PingFang SC', ui-monospace, monospace;
-
-  --radius: 6px;
-  --shadow-lift: 0 8px 32px rgba(0, 0, 0, 0.45), 0 2px 8px rgba(0, 0, 0, 0.3);
-
-  color-scheme: dark;
-}
-
-/* Light theme — warm paper, not stark white; same amber signal accent
-   darkened for contrast. Toggled via [data-theme="light"] on <html>. */
-:root[data-theme='light'] {
-  --bg: #faf6ee;
-  --bg-raised: #f2ecdd;
-  --bg-hover: #ece3cd;
+  /* Light only (2026-11-30): the dark theme is gone. The list uses the same
+     near-white paper as the article view (--bg === --bg-overlay) so moving
+     between them doesn't shift the page tone. The sidebar shares it too,
+     separated only by its border. */
+  --bg: #fffdf8;
+  --bg-raised: #faf6ee;
+  --bg-hover: #f2ecdd;
   --bg-overlay: #fffdf8;
   --line: rgba(42, 36, 20, 0.09);
   --line-strong: rgba(42, 36, 20, 0.16);
@@ -71,6 +29,26 @@
   --red: #b8402f;
   --green: #4c7a3d;
 
+  /* Every text stack ends in a CJK-native companion (Noto Sans/Serif SC)
+     before the generic fallback — Newsreader/Archivo have no CJK glyphs, so
+     without this the browser cross-font-falls-back to whatever the OS
+     happens to pick, which looks inconsistent across platforms.
+     All self-hosted from the @fontsource packages imported in main.tsx
+     (2026-10-27), not Google Fonts. Noto Sans SC loads after first paint
+     (see main.tsx), so PingFang SC stands in for CJK text until it does.
+     Keep display text at normal width: the self-hosting migration's
+     explicit 125% stretch made headings wider than the previous rendering. */
+  --font-display: 'Archivo Variable', 'Noto Sans SC', 'PingFang SC', sans-serif;
+  --display-stretch: 100%;
+  --font-ui: 'Archivo Variable', 'Noto Sans SC', 'PingFang SC', -apple-system, sans-serif;
+  --font-read: 'Hanken Grotesk Variable', 'Noto Sans SC', 'PingFang SC', -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Noto Sans SC', 'PingFang SC', ui-monospace, monospace;
+
+  --radius: 6px;
+  /* One height (border included) for the list header and the reader's
+     toolbar, so the top bar doesn't jump when an article opens or closes.
+     The sidebar's brand row takes it too, so their bottom borders line up. */
+  --bar-height: 61px;
   --shadow-lift: 0 8px 32px rgba(42, 36, 20, 0.14), 0 2px 8px rgba(42, 36, 20, 0.08);
 
   color-scheme: light;
@@ -211,7 +189,7 @@ a {
 /* -------------------------- sidebar -------------------------- */
 
 .sidebar {
-  background: var(--bg-raised);
+  background: var(--bg);
   border-right: 1px solid var(--line);
   display: flex;
   flex-direction: column;
@@ -219,7 +197,8 @@ a {
 }
 
 .sidebar__brand {
-  padding: 20px 18px 14px;
+  height: var(--bar-height);
+  padding: 0 18px;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -239,25 +218,6 @@ a {
   font-size: 16.5px;
   letter-spacing: 0.01em;
   flex: 1;
-}
-
-.theme-toggle {
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
-  border: 1px solid var(--line-strong);
-  background: var(--bg-hover);
-  color: var(--ink-dim);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 13px;
-  flex-shrink: 0;
-  transition: all 0.15s ease;
-}
-.theme-toggle:hover {
-  color: var(--amber);
-  border-color: var(--amber-dim);
 }
 
 .sidebar__scroll {
@@ -475,7 +435,11 @@ a {
 }
 
 .main__header {
-  padding: 16px 28px 12px;
+  height: var(--bar-height);
+  padding: 0 28px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
   border-bottom: 1px solid var(--line);
   flex-shrink: 0;
 }
@@ -526,6 +490,7 @@ a {
   display: flex;
   align-items: center;
   gap: 12px;
+  width: 100%;
   max-width: 760px;
   margin: 0 auto;
 }
@@ -845,7 +810,8 @@ kbd {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 14px 24px;
+  height: var(--bar-height);
+  padding: 0 24px;
   border-bottom: 1px solid var(--line);
   flex-shrink: 0;
 }
@@ -1987,6 +1953,10 @@ html:has(.reader-overlay) {
 /* -------------------------- mobile / iOS -------------------------- */
 
 @media (max-width: 760px) {
+  :root {
+    --bar-height: 57px; /* the 36px menu button plus 10px above and below */
+  }
+
   .shell {
     grid-template-columns: 1fr;
   }
@@ -2032,7 +2002,8 @@ html:has(.reader-overlay) {
   }
 
   .main__header {
-    padding: calc(env(safe-area-inset-top) + 12px) 16px 12px;
+    height: calc(env(safe-area-inset-top) + var(--bar-height));
+    padding: env(safe-area-inset-top) 16px 0;
   }
 
   .readonly-banner {
@@ -2045,7 +2016,8 @@ html:has(.reader-overlay) {
      (found live 2026-09-07, screenshot showed a big blank band between
      the demo banner and the article list header on an iOS PWA). */
   .readonly-banner + .main__header {
-    padding-top: 12px;
+    height: var(--bar-height);
+    padding-top: 0;
   }
 
   .article-row {
@@ -2063,7 +2035,8 @@ html:has(.reader-overlay) {
   }
 
   .reader-bar {
-    padding: calc(env(safe-area-inset-top) + 10px) 14px 10px;
+    height: calc(env(safe-area-inset-top) + var(--bar-height));
+    padding: env(safe-area-inset-top) 14px 0;
   }
 
   .reader-article {
