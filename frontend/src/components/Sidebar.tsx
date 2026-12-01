@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import { SIGNIN_URL, type Source } from '../api'
 import type { ViewSelection } from '../types'
+import { Icon, type IconName } from './Icon'
 
 interface Props {
   sources: Source[]
@@ -26,6 +27,10 @@ interface Props {
   // (require_user_id) and a visible-but-broken button is worse than no
   // button.
   readOnly?: boolean
+  // Only once the server has confirmed nobody is signed in. Kept apart from
+  // readOnly, which is also true while that check is still in flight, so a
+  // signed-in reader doesn't see a Sign in button flash on every load.
+  showSignIn?: boolean
 }
 
 function isSame(a: ViewSelection, b: ViewSelection): boolean {
@@ -52,6 +57,7 @@ export function Sidebar({
   username,
   inert,
   readOnly,
+  showSignIn,
 }: Props) {
   const folders = useMemo(() => {
     const map = new Map<string, Source[]>()
@@ -107,6 +113,9 @@ export function Sidebar({
               />
             </svg>
             <span className="sidebar__brand-name">OpenReader</span>
+            <button className="sidebar__close" onClick={onCloseMobile} aria-label="Close menu">
+              <Icon name="close" />
+            </button>
           </div>
         )}
 
@@ -116,14 +125,14 @@ export function Sidebar({
               <div className="sidebar__section">
                 <NavRow
                   label="All items"
-                  icon="◧"
+                  icon="inbox"
                   active={isSame(selection, { kind: 'saved', view: 'all' })}
                   onClick={() => select({ kind: 'saved', view: 'all' })}
                 />
                 <div className="source-row">
                   <NavRow
                     label="Unread"
-                    icon="●"
+                    icon="dot"
                     count={totalUnread}
                     active={isSame(selection, { kind: 'saved', view: 'unread' })}
                     onClick={() => select({ kind: 'saved', view: 'unread' })}
@@ -133,14 +142,15 @@ export function Sidebar({
                       className="source-row__mark-read"
                       onClick={onMarkAllUnreadRead}
                       title={`Mark all ${totalUnread} as read`}
+                      aria-label={`Mark all ${totalUnread} unread as read`}
                     >
-                      ✓
+                      <Icon name="check" size={15} />
                     </button>
                   )}
                 </div>
                 <NavRow
                   label="Starred"
-                  icon="★"
+                  icon="star"
                   count={totalStarred || undefined}
                   active={isSame(selection, { kind: 'saved', view: 'starred' })}
                   onClick={() => select({ kind: 'saved', view: 'starred' })}
@@ -169,8 +179,9 @@ export function Sidebar({
                             className="source-row__mark-read"
                             onClick={() => onMarkAllRead(s.id)}
                             title={`Mark all ${s.unread_count} as read`}
+                            aria-label={`Mark all ${s.unread_count} in ${s.title} as read`}
                           >
-                            ✓
+                            <Icon name="check" size={15} />
                           </button>
                         )}
                       </div>
@@ -186,31 +197,31 @@ export function Sidebar({
           <div className="sidebar__footer">
             {username && (
               <div className="sidebar__identity">
-                <span aria-hidden="true">👤</span>
+                <Icon name="user" size={15} />
                 <span className="sidebar__identity-name">{username}</span>
               </div>
             )}
             {!readOnly && (
               <>
                 <button className="refresh-btn" onClick={onRefresh} disabled={refreshing}>
-                  <span className={`refresh-icon ${refreshing ? 'spinning' : ''}`}>⟳</span>
+                  <span className={`refresh-icon ${refreshing ? 'spinning' : ''}`}>
+                    <Icon name="refresh" size={14} />
+                  </span>
                   {refreshing ? 'Refreshing…' : 'Refresh feeds'}
                 </button>
                 <div style={{ height: 8 }} />
                 <button className="refresh-btn" onClick={onOpenConfig}>
-                  ⚙ Settings
+                  <Icon name="settings" size={14} />
+                  Settings
                 </button>
               </>
             )}
             {/* A real link is required for the gateway's top-level sign-in
                 redirect, but it is styled as a sidebar action button. */}
-            {readOnly && (
-              <>
-                <div style={{ height: 8 }} />
-                <a className="refresh-btn sidebar__signin" href={SIGNIN_URL}>
-                  Sign in
-                </a>
-              </>
+            {showSignIn && (
+              <a className="refresh-btn sidebar__signin" href={SIGNIN_URL}>
+                Sign in
+              </a>
             )}
           </div>
         )}
@@ -228,7 +239,7 @@ function NavRow({
   onClick,
 }: {
   label: string
-  icon?: string
+  icon?: IconName
   count?: number
   active: boolean
   hasError?: boolean
@@ -236,7 +247,11 @@ function NavRow({
 }) {
   return (
     <button className={`nav-row ${active ? 'active' : ''}`} onClick={onClick}>
-      {icon && <span className="nav-row__icon">{icon}</span>}
+      {icon && (
+        <span className="nav-row__icon">
+          <Icon name={icon} size={15} filled={icon !== 'inbox'} />
+        </span>
+      )}
       <span className="nav-row__label">{label}</span>
       {hasError && <span className="nav-row__dot" title="Last refresh failed" />}
       {count !== undefined && count > 0 && <span className="nav-row__count">{count}</span>}

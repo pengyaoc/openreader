@@ -4,6 +4,7 @@ import { API_BASE, api, chatQueryKey, type Article, type ArticleListItem } from 
 import { useSwipeNav } from '../useSwipeNav'
 import { ChatPanel } from './ChatPanel'
 import { CHAT_FULLSCREEN_QUERY, primeKeyboard } from '../chatLayout'
+import { Icon } from './Icon'
 
 type ViewMode = 'full' | 'summary'
 
@@ -92,7 +93,7 @@ export function ArticleReader({
     setChatFor(article.id)
     setChatOpen(false)
   }
-  // Loaded on open (cheap) so 💬 can show a dot for an existing thread and
+  // Loaded on open (cheap) so the chat button can show a dot for an existing thread and
   // the panel opens already filled.
   const chatThread = useQuery({
     queryKey: chatQueryKey(article.id),
@@ -190,30 +191,26 @@ export function ArticleReader({
   useEffect(() => {
     titleRef.current?.focus()
   }, [article.id])
-  // Tracks whether the *currently open* article already had a summary the
-  // last time we checked — lets the effect below tell "freshly generated
-  // while this article is open" (auto-switch to Summary) apart from "this
-  // article already had a cached summary when it was opened" (stay on
-  // Full, matching the reset below, until the user toggles manually).
-  const hadSummaryRef = useRef(false)
+  // The article whose Summarize button was pressed, so its summary can be
+  // shown the moment it arrives (via the query-cache patch in App.tsx)
+  // rather than needing a second click. Keyed to the request, not to the
+  // summary appearing: a cached summary also "appears" when the full
+  // article loads in after opening from the list (whose rows don't carry
+  // it), and that one must not replace the article (fixed 2026-11-30).
+  const summaryRequestedFor = useRef<number | null>(null)
 
   // Always land on the full view when switching articles — a summary
-  // toggled on for the previous article shouldn't carry over — and reset
-  // the "had a summary" baseline to match the newly opened article.
+  // toggled on for the previous article shouldn't carry over.
   useEffect(() => {
     setViewMode('full')
-    hadSummaryRef.current = Boolean(article.llm_summary_html)
   }, [article.id])
 
-  // Auto-switch to the summary the moment it first appears for the article
-  // currently open (freshly generated, arriving via the query-cache patch
-  // in App.tsx) rather than requiring a second click.
   useEffect(() => {
-    if (article.llm_summary_html && !hadSummaryRef.current) {
+    if (article.llm_summary_html && summaryRequestedFor.current === article.id) {
+      summaryRequestedFor.current = null
       setViewMode('summary')
     }
-    hadSummaryRef.current = Boolean(article.llm_summary_html)
-  }, [article.llm_summary_html])
+  }, [article.id, article.llm_summary_html])
 
   return (
     <div className="reader-overlay" role="dialog" aria-modal="true" aria-labelledby={titleId}>
@@ -222,8 +219,8 @@ export function ArticleReader({
             is the always-visible "where am I" cue. */}
         <div className="reader-progress" ref={progressRef} aria-hidden="true" />
         <div className="reader-bar__left">
-          <button className="icon-btn" onClick={onClose} title="Close (Esc)">
-            ←
+          <button className="icon-btn" onClick={onClose} title="Close (Esc)" aria-label="Close article">
+            <Icon name="back" />
           </button>
           <span className="reader-source">{article.source_title}</span>
         </div>
@@ -234,8 +231,10 @@ export function ArticleReader({
                 viewMode === 'summary' ? 'active' : ''
               }`}
               onClick={() => {
-                if (!article.llm_summary_html) onSummarize()
-                else setViewMode((m) => (m === 'summary' ? 'full' : 'summary'))
+                if (!article.llm_summary_html) {
+                  summaryRequestedFor.current = article.id
+                  onSummarize()
+                } else setViewMode((m) => (m === 'summary' ? 'full' : 'summary'))
               }}
               disabled={summarizing}
               title={
@@ -245,8 +244,10 @@ export function ArticleReader({
                     ? 'Show full article'
                     : 'Summarize'
               }
+              aria-label={viewMode === 'summary' ? 'Show full article' : 'Summarize with AI'}
+              aria-pressed={viewMode === 'summary'}
             >
-              {summarizing ? <span className="spinner" /> : '✨'}
+              {summarizing ? <span className="spinner" /> : <Icon name="sparkles" />}
             </button>
           )}
           {chatEnabled && (
@@ -255,29 +256,34 @@ export function ArticleReader({
               onClick={toggleChat}
               title={chatOpen ? 'Close chat (c)' : 'Ask about this article (c)'}
               aria-pressed={chatOpen}
+              aria-label="Ask about this article"
             >
-              💬
+              <Icon name="chat" />
               {hasChat && !chatOpen && <span className="chat-toggle__dot" aria-label="has conversation" />}
             </button>
           )}
           <button
             className={`icon-btn ${article.is_starred ? 'active' : ''}`}
             onClick={onToggleStar}
-            title="Star"
+            title={article.is_starred ? 'Unstar' : 'Star'}
+            aria-label="Star"
+            aria-pressed={article.is_starred}
           >
-            ★
+            <Icon name="star" filled={article.is_starred} />
           </button>
           {/* Opening an article marks it read; this undoes that (or redoes
               it) without leaving the reader. Moving on to prev/next doesn't
-              re-mark it, so an article flagged here stays unread. */}
+              re-mark it, so an article flagged here stays unread. Drawn
+              like the list's unread dot — solid amber while unread, an
+              outline once read — rather than as a highlighted button, which
+              read as "on" for the unread state. */}
           <button
-            className={`icon-btn ${article.is_read ? '' : 'active'}`}
+            className={`icon-btn read-toggle ${article.is_read ? '' : 'is-unread'}`}
             onClick={onToggleRead}
             title={article.is_read ? 'Mark as unread (m)' : 'Mark as read (m)'}
-            aria-pressed={!article.is_read}
-            aria-label="Unread"
+            aria-label={article.is_read ? 'Mark as unread' : 'Mark as read'}
           >
-            <span className="icon-btn__dot" />
+            <Icon name="dot" filled={!article.is_read} />
           </button>
         </div>
       </div>
@@ -295,7 +301,7 @@ export function ArticleReader({
             aria-label="Previous article"
             title="Previous article (←)"
           >
-            ‹
+            <Icon name="chevronLeft" size={30} />
           </button>
         )}
         {hasNext && (
@@ -306,7 +312,7 @@ export function ArticleReader({
             aria-label="Next article"
             title="Next article (→)"
           >
-            ›
+            <Icon name="chevronRight" size={30} />
           </button>
         )}
         <div className={`reader-track ${hint === 'touch' ? 'hint-nudge' : ''}`} ref={trackRef}>
@@ -345,10 +351,21 @@ export function ArticleReader({
                   <div className="reader-skeleton__line" style={{ width: '60%' }} />
                 </div>
               ) : viewMode === 'summary' && article.llm_summary_html ? (
-                <div
-                  className="reader-body"
-                  dangerouslySetInnerHTML={{ __html: article.llm_summary_html }}
-                />
+                <>
+                  {/* Without this the summary sat under the author's byline
+                      as if it were their text. */}
+                  <div className="summary-label">
+                    <Icon name="sparkles" size={15} />
+                    <span>AI summary</span>
+                    <button className="summary-label__full" onClick={() => setViewMode('full')}>
+                      Read full article
+                    </button>
+                  </div>
+                  <div
+                    className="reader-body"
+                    dangerouslySetInnerHTML={{ __html: article.llm_summary_html }}
+                  />
+                </>
               ) : (
                 <div
                   className="reader-body"
@@ -361,15 +378,15 @@ export function ArticleReader({
               {(hasPrev || hasNext) && (
                 <div className="reader-footer-nav">
                   {hasPrev ? (
-                    <button className="icon-btn" onClick={onPrev} title="Previous article (←)">
-                      ‹
+                    <button className="icon-btn" onClick={onPrev} title="Previous article (←)" aria-label="Previous article">
+                      <Icon name="chevronLeft" />
                     </button>
                   ) : (
                     <span />
                   )}
                   {hasNext && (
-                    <button className="icon-btn" onClick={onNext} title="Next article (→)">
-                      ›
+                    <button className="icon-btn" onClick={onNext} title="Next article (→)" aria-label="Next article">
+                      <Icon name="chevronRight" />
                     </button>
                   )}
                 </div>
@@ -392,7 +409,7 @@ export function ArticleReader({
           {hint === 'touch'
             ? 'Swipe to change articles'
             : hint === 'margins'
-              ? 'Click the margins, swipe, or use ← → to change articles'
+              ? 'Click the arrows beside the article, swipe, or use ← → to change articles'
               : 'Swipe or use ← → to change articles'}
         </div>
       )}

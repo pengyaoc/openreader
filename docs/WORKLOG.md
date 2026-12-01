@@ -3494,3 +3494,36 @@ on desktop, 57px vs 53px on phone), so the bar jumped when an article
 opened. Both, and the sidebar's brand row, now take `--bar-height` (61px,
 57px on phone, plus the safe-area inset there). In the signed-out demo
 the banner still sits above the list header only.
+
+## 2026-11-30 — Design review fixes
+
+From a UI/UX review of the live site (signed out, desktop and phone).
+
+- **Cached summaries replaced the article.** The list rows don't carry
+  `llm_summary_html`, so the reader opened without one; when the full
+  article loaded with its cached summary, the "summary just appeared"
+  effect switched to it, under the author's byline with no label. Now the
+  reader switches only for a summary it asked for (`summaryRequestedFor`),
+  and a summary always shows an "AI summary · Read full article" strip.
+- **Demo banner and Sign in waited on nothing.** `isAnonymous` is true
+  while `['me']` loads, so both showed on every load, signed in or not.
+  They now need `knownAnonymous` (the server said there's no user).
+- **Contrast.** `--ink-faint` #9a8f74 (3.2:1) → #7f7459 (4.6:1), which
+  covers previews, timestamps, counts and sidebar section labels.
+- **Icons.** Emoji and text glyphs (✨ ★ ← ◧ ⟳ ⚙ ☰ ✓ 👤) → one SVG set
+  (`components/Icon.tsx`), each button with an aria-label. The read
+  toggle is a solid dot while unread and an outline once read, instead of
+  a highlighted button that looked "on" for unread.
+- **Phone.** Toolbar and menu buttons 44px; the closed drawer's shadow no
+  longer shows along the left edge; the drawer has a close button; the
+  banner is one line ("Read-only demo · Sign in").
+- **List.** Previews 3 lines (was 5) in the reading face; source names in
+  the UI face rather than mono, which suited CJK names badly; the header
+  title lines up with the article titles (and the header reserves the
+  same scrollbar gutter as the list so they share a centre); no "0 items"
+  while loading.
+- **Elsewhere.** Sidebar scrollbar only on hover; Sign in is the primary
+  (amber) button; the desktop page-turn targets are 200px tall around the
+  arrow, not the full margin; `mobile-web-app-capable` meta added.
+
+Not done (by choice): keyboard access for list rows, and search.

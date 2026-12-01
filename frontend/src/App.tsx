@@ -20,6 +20,7 @@ import { Sidebar } from './components/Sidebar'
 import { ArticleList } from './components/ArticleList'
 import { ArticleReader } from './components/ArticleReader'
 import { SettingsDrawer } from './components/SettingsDrawer'
+import { Icon } from './components/Icon'
 
 const VIEW_TITLES: Record<string, string> = {
   all: 'All items',
@@ -243,6 +244,10 @@ export default function App() {
   // browsing — content renders, but a "Sign in with Google" affordance
   // shows in the sidebar instead of an identity.
   const isAnonymous = meQuery.data?.id == null
+  // isAnonymous is also true while ['me'] is still loading, which is right
+  // for gating actions but not for telling someone they're signed out: the
+  // demo banner and Sign in button wait for the server to say so.
+  const knownAnonymous = meQuery.isSuccess && meQuery.data.id == null
 
   // Completed Google sign-in with an account that isn't on
   // READER_ALLOWED_EMAILS (Apache accepts any Google account; only this
@@ -620,6 +625,7 @@ export default function App() {
         // error) is simpler and more honest than exposing buttons that
         // would just 401.
         readOnly={isAnonymous}
+        showSignIn={knownAnonymous}
       />
 
       <div className="main" inert={readerOpen}>
@@ -629,11 +635,17 @@ export default function App() {
             viewing the public read-only demo instead.
           </div>
         ) : (
-          isAnonymous && (
+          knownAnonymous && (
             <div className="readonly-banner">
-              👋 You're viewing a public demo of OpenReader — browse and read freely. This is a
-              read-only view, so marking articles read, starring, summarizing, and changing feeds
-              aren't available.
+              <span className="readonly-banner__long">
+                You're viewing a public demo of OpenReader — browse and read freely. This is a
+                read-only view, so marking articles read, starring, summarizing, and changing
+                feeds aren't available.{' '}
+              </span>
+              <span className="readonly-banner__short">Read-only demo · </span>
+              <a className="signin-link" href={SIGNIN_URL}>
+                Sign in
+              </a>
             </div>
           )
         )}
@@ -660,14 +672,17 @@ export default function App() {
                 onClick={() => setMobileSidebarOpen(true)}
                 aria-label="Open menu"
               >
-                ☰
+                <Icon name="menu" />
               </button>
               <div>
                 <span className="main__title">{headerTitle}</span>
-                <span className="main__title-count">
-                  {articles.length}
-                  {articlesQuery.hasNextPage ? '+' : ''} items
-                </span>
+                {/* Hidden until the list arrives, rather than "0 items". */}
+                {!articlesQuery.isPending && (
+                  <span className="main__title-count">
+                    {articles.length}
+                    {articlesQuery.hasNextPage ? '+' : ''} items
+                  </span>
+                )}
               </div>
             </div>
           </div>
