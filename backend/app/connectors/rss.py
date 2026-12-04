@@ -44,6 +44,18 @@ def _text(el: ET.Element | None) -> str:
     return html.unescape(el.text.strip())
 
 
+def _html(el: ET.Element | None) -> str:
+    """An HTML body (summary/content), XML-decoded but otherwise untouched.
+    Must not go through _text's html.unescape: that also decodes `&quot;`
+    inside attribute values, and Substack packs JSON into
+    `data-attrs="{&quot;url&quot;:…}"` on every tweet/post embed —
+    unescaped, the attribute ends at the first `"` and the rest of the JSON
+    renders as visible text (found live on Noahpinion, 2026-12-03)."""
+    if el is None or el.text is None:
+        return ""
+    return el.text.strip()
+
+
 def _parse_atom(root: ET.Element) -> list[NormalizedEntry]:
     entries = []
     for entry in root.findall("atom:entry", NS):
@@ -58,9 +70,9 @@ def _parse_atom(root: ET.Element) -> list[NormalizedEntry]:
         published = _text(entry.find("atom:published", NS)) or _text(
             entry.find("atom:updated", NS)
         )
-        summary = _text(entry.find("atom:summary", NS))
+        summary = _html(entry.find("atom:summary", NS))
         content_el = entry.find("atom:content", NS)
-        content_html = _text(content_el)
+        content_html = _html(content_el)
 
         entries.append(
             NormalizedEntry(
@@ -85,9 +97,9 @@ def _parse_rss2(root: ET.Element) -> list[NormalizedEntry]:
         guid = _text(guid_el) or url
         author = _text(item.find("author"))
         published = _text(item.find("pubDate"))
-        summary = _text(item.find("description"))
+        summary = _html(item.find("description"))
         content_el = item.find("content:encoded", NS)
-        content_html = _text(content_el)
+        content_html = _html(content_el)
 
         entries.append(
             NormalizedEntry(
@@ -111,7 +123,7 @@ def _parse_rdf(root: ET.Element) -> list[NormalizedEntry]:
             f"{{{NS['rdf']}}}about", ""
         )
         published = _text(item.find("dc:date", NS))
-        summary = _text(item.find("rss1:description", NS))
+        summary = _html(item.find("rss1:description", NS))
 
         entries.append(
             NormalizedEntry(

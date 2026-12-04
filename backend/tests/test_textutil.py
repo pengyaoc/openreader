@@ -261,3 +261,41 @@ def test_sanitize_html_on_a_full_email_document_leaks_no_body_attributes():
     result = sanitize_html(html)
     assert "background-color" not in result
     assert "Tom &amp; Jerry" in result and "<p>Hi</p>" in result
+
+
+_TWEET = (
+    '<div class="twitter-embed" data-attrs="{&quot;url&quot;:&quot;https://x.com/a/status/1&quot;,'
+    '&quot;full_text&quot;:&quot;<span class=\\&quot;tweet-fake-link\\&quot;>@b</span> hi there&quot;,'
+    '&quot;username&quot;:&quot;a&quot;,&quot;name&quot;:&quot;Ann&quot;}" '
+    'data-component-name="Twitter2ToDOM"></div><p>after</p>'
+)
+
+
+def test_substack_tweet_embed_becomes_quote():
+    out = sanitize_html(_TWEET)
+    assert "data-component-name" not in out and "&quot;" not in out
+    assert "<blockquote><p><span>@b</span> hi there</p>" in out
+    assert 'href="https://x.com/a/status/1"' in out and "Ann (@a)" in out
+    assert out.endswith("<p>after</p>")
+
+
+def test_substack_post_embed_becomes_quote_with_linked_title():
+    html = (
+        '<div class="embedded-post-wrap" data-attrs="{}"><a class="embedded-post" href="https://p.test/x">'
+        '<div class="embedded-post-header"><img src="https://p.test/logo.png">'
+        '<span class="embedded-post-publication-name">Pub</span></div>'
+        '<div class="embedded-post-title-wrapper"><div class="embedded-post-title">Title</div></div>'
+        '<div class="embedded-post-body">Teaser…</div>'
+        '<div class="embedded-post-cta-wrapper"><span class="embedded-post-cta">Read more</span></div>'
+        '<div class="embedded-post-meta">3 days ago · 87 likes</div></a></div>'
+    )
+    out = sanitize_html(html)
+    assert "Read more" not in out and "<img" not in out
+    assert '<strong><a href="https://p.test/x"' in out and ">Title</a></strong>" in out
+    assert "<p>Teaser…</p>" in out and "<em>Pub · 3 days ago · 87 likes</em>" in out
+
+
+def test_youtube_iframe_becomes_thumbnail_link():
+    out = sanitize_html('<iframe src="https://www.youtube-nocookie.com/embed/DEy6EuZp9IY?rel=0"></iframe>')
+    assert 'href="https://www.youtube.com/watch?v=DEy6EuZp9IY"' in out
+    assert "i.ytimg.com/vi/DEy6EuZp9IY/hqdefault.jpg" in out

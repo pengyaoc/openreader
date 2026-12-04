@@ -105,3 +105,16 @@ def test_entity_expansion_attempt_is_rejected_not_expanded():
     # If it didn't raise, it must not have expanded the entity bomb.
     for entry in entries:
         assert "lollollol" not in (entry.title or "")
+
+
+def test_rss2_content_keeps_entity_escaped_attributes():
+    """Substack packs JSON into data-attrs with &quot; — decoding it here
+    broke the attribute and leaked the JSON into the article as text."""
+    raw = b"""<?xml version="1.0"?><rss version="2.0"
+      xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel>
+      <item><title>T</title><link>https://x.test/p</link>
+      <content:encoded><![CDATA[<div class="twitter-embed" data-attrs="{&quot;url&quot;:&quot;u&quot;}"></div><p>A &amp; B</p>]]></content:encoded>
+      </item></channel></rss>"""
+    (entry,) = parse_feed(raw)
+    assert 'data-attrs="{&quot;url&quot;:&quot;u&quot;}"' in entry.content_html
+    assert "A &amp; B" in entry.content_html

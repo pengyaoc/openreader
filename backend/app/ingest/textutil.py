@@ -4,8 +4,10 @@ newsletter content is untrusted input regardless of source.
 """
 from __future__ import annotations
 
+import html as htmllib
+import json
 import re
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import nh3
 from selectolax.parser import HTMLParser
@@ -118,11 +120,111 @@ def _apply_inline_presentation(html: str) -> str:
     return _body_inner_html(tree, html)
 
 
+def _esc(text: str | None) -> str:
+    return htmllib.escape(text or "", quote=True)
+
+
+def _embed_attrs(node) -> dict:
+    try:
+        data = json.loads(node.attributes.get("data-attrs") or "")
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _tweet_html(node) -> str:
+    """A Substack tweet embed is an empty <div> whose tweet lives in its
+    data-attrs JSON (Substack renders it client-side) — sanitized as-is it
+    shows nothing. Rebuilt as a quote with the author linking to the tweet."""
+    data = _embed_attrs(node)
+    text = data.get("full_text")
+    if not isinstance(text, str) or not text.strip():
+        return ""
+    who = _esc(data.get("name") or data.get("username") or "Tweet")
+    if data.get("username"):
+        who += f" (@{_esc(data['username'])})"
+    url = data.get("url")
+    cite = f'<a href="{_esc(url)}">{who}</a>' if isinstance(url, str) and url else who
+    body = "<br>".join(line for line in text.split("\n"))
+    return f"<blockquote><p>{body}</p><p>— {cite}</p></blockquote>"
+
+
+def _post_embed_html(node) -> str:
+    """A Substack embedded-post card is one <a> around logo, publication,
+    title, teaser, "Read more" and meta — with the card's CSS gone it reads
+    as a single run-on underlined paragraph. Rebuilt as a quote: linked
+    title, teaser, then publication and meta."""
+    link = node.css_first("a.embedded-post") or node.css_first("a[href]")
+    href = link.attributes.get("href") if link else None
+
+    def text_of(selector: str) -> str:
+        found = node.css_first(selector)
+        return " ".join(found.text(deep=True).split()) if found else ""
+
+    title = text_of(".embedded-post-title")
+    if not title or not href:
+        return ""
+    parts = [f'<p><strong><a href="{_esc(href)}">{_esc(title)}</a></strong></p>']
+    if body := text_of(".embedded-post-body"):
+        parts.append(f"<p>{_esc(body)}</p>")
+    byline = " · ".join(
+        t for t in (text_of(".embedded-post-publication-name"), text_of(".embedded-post-meta")) if t
+    )
+    if byline:
+        parts.append(f"<p><em>{_esc(byline)}</em></p>")
+    return f"<blockquote>{''.join(parts)}</blockquote>"
+
+
+_YOUTUBE_EMBED = re.compile(r"/embed/([\w-]{6,})")
+
+
+def _youtube_html(node) -> str:
+    """An embedded YouTube player is an <iframe>, which sanitizing drops,
+    leaving no trace of the video. Replaced with a linked thumbnail."""
+    src = node.attributes.get("src") or ""
+    host = (urlsplit(src).hostname or "").lower()
+    if not (host == "youtu.be" or host.endswith("youtube.com") or host.endswith("youtube-nocookie.com")):
+        return ""
+    found = _YOUTUBE_EMBED.search(urlsplit(src).path)
+    if not found:
+        return ""
+    vid = found.group(1)
+    return (
+        f'<p><a href="https://www.youtube.com/watch?v={vid}">'
+        f'<img src="https://i.ytimg.com/vi/{vid}/hqdefault.jpg" alt="YouTube video"></a><br>'
+        f'<a href="https://www.youtube.com/watch?v={vid}">Watch on YouTube</a></p>'
+    )
+
+
+def _rewrite_embeds(html: str) -> str:
+    """Turns embeds that only work with the publisher's own JS/CSS, or as
+    an <iframe>, into plain HTML the sanitizer keeps and the reader can
+    show: Substack tweet and post embeds, and YouTube players."""
+    if "twitter-embed" not in html and "embedded-post" not in html and "<iframe" not in html:
+        return html
+    tree = HTMLParser(f"<body>{html}</body>")
+    rewrites = (
+        ("div.twitter-embed", _tweet_html),
+        ("div.embedded-post-wrap", _post_embed_html),
+        ("iframe", _youtube_html),
+    )
+    changed = False
+    for selector, build in rewrites:
+        for node in tree.css(selector):
+            replacement = build(node)
+            if replacement:
+                node.replace_with(HTMLParser(replacement).body.child)
+            else:
+                node.decompose()
+            changed = True
+    return _body_inner_html(tree, html) if changed else html
+
+
 def sanitize_html(html: str | None) -> str:
     if not html:
         return ""
     return nh3.clean(
-        _apply_inline_presentation(html),
+        _apply_inline_presentation(_rewrite_embeds(html)),
         tags=_ALLOWED_TAGS,
         attributes=_ALLOWED_ATTRIBUTES,
         # Every link in article/newsletter/generated content is third-party,

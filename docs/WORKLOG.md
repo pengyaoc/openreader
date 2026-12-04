@@ -3527,3 +3527,28 @@ From a UI/UX review of the live site (signed out, desktop and phone).
   arrow, not the full margin; `mobile-web-app-capable` meta added.
 
 Not done (by choice): keyboard access for list rows, and search.
+
+## 2026-12-03 — Substack embeds: leaked tweet JSON, run-on post cards
+
+Reported on a Noahpinion article: tweets rendered as raw JSON
+(`…","username":"arthurctellis",…data-component-name="Twitter2ToDOM">`),
+and an embedded Substack post showed as one long underlined paragraph.
+
+- **Root cause of the JSON leak:** `rss.py`'s `_text()` runs
+  `html.unescape` (added for double-encoded titles) and was also used for
+  `<description>`/`content:encoded`/Atom bodies. That decoded `&quot;`
+  *inside* attribute values, so Substack's
+  `data-attrs="{&quot;url&quot;:…}"` ended at the first `"` and the rest
+  of the JSON became visible text. Bodies now go through `_html()`, which
+  leaves the markup as the feed delivered it.
+- **Embed rewrite** (`textutil._rewrite_embeds`, before sanitizing): a
+  Substack tweet is an empty `<div>` filled client-side from data-attrs,
+  so it now becomes a `<blockquote>` with the tweet text and a linked
+  author; an embedded-post card becomes a quote with linked title,
+  teaser and publication · meta (logo and "Read more" dropped); a
+  YouTube `<iframe>` (otherwise stripped without a trace) becomes a
+  linked thumbnail.
+- **Repair of stored rows:** refresh never revisits a stored entry, so
+  `_repair_embeds` rebuilds the body of an already-stored, non-hydrated
+  feed entry that contains embeds when today's processing differs. The
+  affected articles fix themselves on the next refresh after deploy.

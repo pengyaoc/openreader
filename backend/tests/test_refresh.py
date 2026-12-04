@@ -971,3 +971,25 @@ def test_refresh_all_can_leave_hydration_to_the_caller(tmp_path, monkeypatch):
     report = refresh_all(conn, [source], fetcher=fetcher, hydrate=False)
 
     assert report["sources"][0]["new"] > 0
+
+
+def test_refresh_rebuilds_stored_body_of_entry_with_embeds(tmp_path):
+    # Bodies stored before the 2026-12-03 fix had Substack tweet JSON
+    # leaking as text; refresh repairs them once the entry is seen again.
+    conn = connect(tmp_path / "reader.db")
+    init_schema(conn)
+    source = Source(key="s1", type="rss", title="Source 1", folder="Test", url="https://x/feed")
+    feed = b"""<?xml version="1.0"?><rss version="2.0"
+      xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel>
+      <item><title>T</title><link>https://x.test/p</link><guid>g1</guid>
+      <content:encoded><![CDATA[<div class="twitter-embed" data-attrs="{&quot;url&quot;:&quot;https://x.com/a/status/1&quot;,&quot;full_text&quot;:&quot;hi&quot;,&quot;name&quot;:&quot;Ann&quot;}"></div>]]></content:encoded>
+      </item></channel></rss>"""
+    refresh_all(conn, [source], fetcher=make_fetcher({"s1": feed}))
+    conn.execute("UPDATE articles SET content_html = 'broken'")
+    conn.commit()
+
+    report = refresh_all(conn, [source], fetcher=make_fetcher({"s1": feed}))
+
+    assert report["sources"][0]["new"] == 0
+    body = conn.execute("SELECT content_html FROM articles").fetchone()[0]
+    assert body.startswith("<blockquote><p>hi</p>")

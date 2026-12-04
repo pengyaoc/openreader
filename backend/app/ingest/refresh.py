@@ -118,6 +118,33 @@ def _already_stored(conn: sqlite3.Connection, source_id: int, entry: NormalizedE
     )
 
 
+_EMBED_MARKERS = ("twitter-embed", "embedded-post", "<iframe")
+
+
+def _repair_embeds(conn: sqlite3.Connection, source_id: int, entry: NormalizedEntry) -> None:
+    """Rebuilds the stored body of an already-ingested feed entry that
+    carries embeds, if processing it today gives a different result.
+    Bodies ingested before 2026-12-03 had Substack's tweet JSON leaking
+    into the text (rss.py decoded &quot; inside attributes) and no
+    tweet/post/YouTube rewrite; refresh otherwise never revisits a stored
+    row. Hydrated rows are left alone: their body came from the page."""
+    raw_content = entry.content_html or entry.summary
+    if not raw_content or not any(m in raw_content for m in _EMBED_MARKERS):
+        return
+    row = conn.execute(
+        "SELECT id, content_html FROM articles WHERE source_id = ? AND guid = ? AND hydrated_at IS NULL",
+        (source_id, entry.guid),
+    ).fetchone()
+    if row is None:
+        return
+    content_html = proxy_image_urls(raw_content)
+    if content_html != row[1]:
+        conn.execute(
+            "UPDATE articles SET content_html = ?, excerpt = ? WHERE id = ?",
+            (content_html, plain_text_excerpt(raw_content, limit=EXCERPT_LIMIT), row[0]),
+        )
+
+
 def _persist_entry(
     conn: sqlite3.Connection,
     source_id: int,
@@ -248,6 +275,7 @@ def _persist_rss_result(
         # skipped before the rules, not after: their regex pass decided
         # nothing. Same order as the IMAP path below.
         if _already_stored(conn, source_id, entry):
+            _repair_embeds(conn, source_id, entry)
             continue
         passed, matched = evaluate_rules(_entry_to_raw_article(entry), rules)
         if not passed:
