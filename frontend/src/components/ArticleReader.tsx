@@ -1,4 +1,13 @@
-import { useEffect, useId, useRef, useState, type RefObject, type WheelEvent as ReactWheelEvent } from 'react'
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+  type RefObject,
+  type WheelEvent as ReactWheelEvent,
+} from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { API_BASE, api, chatQueryKey, type Article, type ArticleListItem } from '../api'
 import { useSwipeNav } from '../useSwipeNav'
@@ -119,8 +128,32 @@ export function ArticleReader({
   const toggleChatRef = useRef(toggleChat)
   toggleChatRef.current = toggleChat
 
+  // The article image open in the full-screen viewer, if any. While it is
+  // open the viewer owns the keyboard (Esc closes it, not the article).
+  const [viewing, setViewing] = useState<ViewedImage | null>(null)
+  const viewingRef = useRef(viewing)
+  viewingRef.current = viewing
+  const [viewingFor, setViewingFor] = useState(article.id)
+  if (viewingFor !== article.id) {
+    setViewingFor(article.id)
+    setViewing(null)
+  }
+  const openImage = (e: ReactMouseEvent) => {
+    const img = (e.target as Element).closest('.reader-body img')
+    if (!(img instanceof HTMLImageElement) || img.classList.contains('icon')) return
+    // Spacers, tracking pixels and images still loading aren't worth a viewer.
+    if (img.clientWidth < 64 || !img.naturalWidth) return
+    // An image that links to an article or page keeps its link; one that
+    // links to (a bigger copy of) itself, as Substack's do, opens here.
+    const link = img.closest('a')
+    if (link && !isImageLink(link.href)) return
+    e.preventDefault()
+    setViewing({ src: img.currentSrc || img.src, alt: img.alt, width: img.naturalWidth, height: img.naturalHeight })
+  }
+
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
+      if (viewingRef.current) return
       const target = e.target as HTMLElement | null
       if (target && (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT' || target.isContentEditable)) {
         // Typing in the chat box: only Esc means something here — close chat.
@@ -319,7 +352,7 @@ export function ArticleReader({
           {hasPrev && <PeekCard side="prev" item={prevItem} />}
           {hasNext && <PeekCard side="next" item={nextItem} />}
           <div className="reader-scroll" ref={scrollRef}>
-            <article className="reader-article">
+            <article className="reader-article" onClick={openImage}>
               <h1 id={titleId} ref={titleRef} tabIndex={-1} className="reader-article__title">
                 {article.title}
               </h1>
@@ -404,6 +437,7 @@ export function ArticleReader({
         />
       )}
       </div>
+      {viewing && <ImageViewer image={viewing} onClose={() => setViewing(null)} />}
       {hint && (
         <div className="page-turn-hint" role="status">
           {hint === 'touch'
@@ -413,6 +447,230 @@ export function ArticleReader({
               : 'Swipe or use ← → to change articles'}
         </div>
       )}
+    </div>
+  )
+}
+
+interface ViewedImage {
+  src: string
+  alt: string
+  width: number
+  height: number
+}
+
+function isImageLink(href: string): boolean {
+  try {
+    const url = new URL(href)
+    return /\.(avif|gif|jpe?g|png|svg|webp)$/i.test(url.pathname) || url.hostname.endsWith('substackcdn.com')
+  } catch {
+    return false
+  }
+}
+
+interface View {
+  scale: number
+  x: number
+  y: number
+}
+
+const TAP_SLOP = 6
+
+// The image's laid-out scale at zoom 1: fitted inside the window with a
+// margin, never enlarged past its own pixels.
+function fitScale(image: ViewedImage, w: number, h: number): number {
+  return Math.min(1, (w * 0.94) / image.width, (h * 0.88) / image.height)
+}
+
+function fittedView(image: ViewedImage, w: number, h: number): View {
+  const fit = fitScale(image, w, h)
+  return { scale: 1, x: (w - image.width * fit) / 2, y: (h - image.height * fit) / 2 }
+}
+
+// Full-screen look at one article image: fitted to the window first, then
+// zoomed by tap/click (to the point tapped), pinch, wheel or trackpad pinch,
+// and panned by dragging. Tapping outside the image, the close button or Esc
+// closes it. Kept outside .reader-stage so its gestures never reach the
+// swipe-to-change-article handlers.
+function ImageViewer({ image, onClose }: { image: ViewedImage; onClose: () => void }) {
+  const stageRef = useRef<HTMLDivElement>(null)
+  const closeRef = useRef<HTMLButtonElement>(null)
+  const [size, setSize] = useState({ w: window.innerWidth, h: window.innerHeight })
+  const fit = fitScale(image, size.w, size.h)
+  const baseW = image.width * fit
+  const baseH = image.height * fit
+  // At least 4x, and at least twice the image's own pixel size, so a
+  // detailed drawing shrunk to fit can still be read up close.
+  const maxScale = Math.max(4, 2 / fit)
+  const [view, setView] = useState<View>(() => fittedView(image, size.w, size.h))
+  const viewRef = useRef(view)
+  viewRef.current = view
+  const [animate, setAnimate] = useState(false)
+
+  // Keep the image covering the window or centred in it, never dragged off.
+  const clamp = (v: View): View => {
+    const scale = Math.min(maxScale, Math.max(1, v.scale))
+    const w = baseW * scale
+    const h = baseH * scale
+    const x = w <= size.w ? (size.w - w) / 2 : Math.min(0, Math.max(size.w - w, v.x))
+    const y = h <= size.h ? (size.h - h) / 2 : Math.min(0, Math.max(size.h - h, v.y))
+    return { scale, x, y }
+  }
+  // Scale by `factor` keeping the point (px, py) under the same pixel.
+  const zoomAt = (v: View, factor: number, px: number, py: number): View => {
+    const scale = Math.min(maxScale, Math.max(1, v.scale * factor))
+    const k = scale / v.scale
+    return { scale, x: px - (px - v.x) * k, y: py - (py - v.y) * k }
+  }
+  const clampRef = useRef(clamp)
+  clampRef.current = clamp
+  const zoomAtRef = useRef(zoomAt)
+  zoomAtRef.current = zoomAt
+
+  // A new window size changes the fit, so start over from it.
+  useEffect(() => {
+    const onResize = () => {
+      const w = window.innerWidth
+      const h = window.innerHeight
+      setSize({ w, h })
+      setAnimate(false)
+      setView(fittedView(image, w, h))
+    }
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [image])
+
+  // Focus moves into the viewer and back to where it was on close.
+  useEffect(() => {
+    const before = document.activeElement as HTMLElement | null
+    closeRef.current?.focus()
+    return () => before?.focus?.()
+  }, [])
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose()
+      else if (e.key === '+' || e.key === '=' || e.key === '-') {
+        const factor = e.key === '-' ? 1 / 1.5 : 1.5
+        setAnimate(true)
+        setView((v) => clampRef.current(zoomAtRef.current(v, factor, window.innerWidth / 2, window.innerHeight / 2)))
+      } else if (e.key === '0') {
+        setAnimate(true)
+        setView((v) => clampRef.current({ ...v, scale: 1 }))
+      } else return
+      e.preventDefault()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
+
+  // Wheel and trackpad pinch (which arrives as ctrl+wheel). Native listener:
+  // React's onWheel is passive and can't stop the page behind from scrolling.
+  useEffect(() => {
+    const el = stageRef.current
+    if (!el) return
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault()
+      const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? window.innerHeight : 1
+      const factor = Math.exp(-e.deltaY * unit * (e.ctrlKey ? 0.01 : 0.0015))
+      setAnimate(false)
+      setView((v) => clampRef.current(zoomAtRef.current(v, factor, e.clientX, e.clientY)))
+    }
+    el.addEventListener('wheel', onWheel, { passive: false })
+    return () => el.removeEventListener('wheel', onWheel)
+  }, [])
+
+  // Pointer gestures: one pointer drags (when zoomed) or taps; two pinch.
+  const pointers = useRef(new Map<number, { x: number; y: number }>())
+  const gesture = useRef({ moved: false, multi: false, startX: 0, startY: 0 })
+  const onPointerDown = (e: ReactPointerEvent) => {
+    if ((e.target as Element).closest('.image-viewer__close')) return
+    e.currentTarget.setPointerCapture(e.pointerId)
+    pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
+    if (pointers.current.size === 1) {
+      gesture.current = { moved: false, multi: false, startX: e.clientX, startY: e.clientY }
+    } else gesture.current.multi = true
+    setAnimate(false)
+  }
+  const onPointerMove = (e: ReactPointerEvent) => {
+    const prev = pointers.current.get(e.pointerId)
+    if (!prev) return
+    const g = gesture.current
+    if (Math.hypot(e.clientX - g.startX, e.clientY - g.startY) > TAP_SLOP) g.moved = true
+    const pts = [...pointers.current.entries()]
+    if (pts.length >= 2) {
+      const [a, b] = pts
+      const other = a[0] === e.pointerId ? b[1] : a[1]
+      const before = Math.hypot(prev.x - other.x, prev.y - other.y)
+      const after = Math.hypot(e.clientX - other.x, e.clientY - other.y)
+      const mx = (e.clientX + other.x) / 2
+      const my = (e.clientY + other.y) / 2
+      const dx = (e.clientX - prev.x) / 2
+      const dy = (e.clientY - prev.y) / 2
+      setView((v) => {
+        const z = before > 0 ? zoomAt(v, after / before, mx, my) : v
+        return clamp({ ...z, x: z.x + dx, y: z.y + dy })
+      })
+    } else if (g.moved) {
+      const dx = e.clientX - prev.x
+      const dy = e.clientY - prev.y
+      setView((v) => clamp({ ...v, x: v.x + dx, y: v.y + dy }))
+    }
+    pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
+  }
+  const onPointerUp = (e: ReactPointerEvent) => {
+    if (!pointers.current.delete(e.pointerId)) return
+    const g = gesture.current
+    if (pointers.current.size > 0 || g.moved || g.multi || e.type === 'pointercancel') return
+    const v = viewRef.current
+    const onImage =
+      e.clientX >= v.x && e.clientX <= v.x + baseW * v.scale && e.clientY >= v.y && e.clientY <= v.y + baseH * v.scale
+    if (!onImage) {
+      onClose()
+      return
+    }
+    setAnimate(true)
+    if (v.scale > 1.01) setView(clamp({ ...v, scale: 1 }))
+    else {
+      // Tap zooms to the image's own pixels where that's a real gain,
+      // otherwise 2.5x, centred on the spot tapped.
+      const target = Math.max(2.5, 1 / fit)
+      setView(clamp(zoomAt(v, target, e.clientX, e.clientY)))
+    }
+  }
+
+  const zoomed = view.scale > 1.01
+  return (
+    <div
+      className={`image-viewer ${zoomed ? 'is-zoomed' : ''}`}
+      role="dialog"
+      aria-modal="true"
+      aria-label={image.alt ? `Image: ${image.alt}` : 'Image viewer'}
+      ref={stageRef}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      onPointerCancel={onPointerUp}
+    >
+      <img
+        className={`image-viewer__img ${animate ? 'is-animating' : ''}`}
+        src={image.src}
+        alt={image.alt}
+        draggable={false}
+        style={{
+          width: baseW,
+          height: baseH,
+          transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})`,
+        }}
+      />
+      <button
+        ref={closeRef}
+        className="icon-btn image-viewer__close"
+        onClick={onClose}
+        aria-label="Close image"
+        title="Close (Esc)"
+      >
+        <Icon name="close" />
+      </button>
     </div>
   )
 }

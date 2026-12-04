@@ -1236,6 +1236,11 @@ html:has(.reader-overlay) {
   display: block;
 }
 
+/* Click/tap opens the image viewer (ArticleReader's ImageViewer). */
+.reader-body img:not(.icon) {
+  cursor: zoom-in;
+}
+
 /* Small declared-width images (link arrows, social glyphs) — tagged at
    ingest — sit inline with their text instead of as block figures. */
 .reader-body img.icon {
@@ -2551,5 +2556,74 @@ html:has(.reader-overlay) {
 @media (prefers-reduced-motion: reduce) {
   .chat-panel--full {
     animation: none;
+  }
+}
+
+/* ------------------------------ image viewer ------------------------------ */
+
+.image-viewer {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  overflow: hidden;
+  background: rgba(24, 20, 12, 0.94);
+  /* The viewer handles pinch and drag itself. */
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: zoom-out;
+  animation: image-viewer-in 0.18s ease;
+}
+
+.image-viewer__img {
+  position: absolute;
+  top: 0;
+  left: 0;
+  max-width: none;
+  transform-origin: 0 0;
+  border-radius: 2px;
+  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.4);
+  cursor: zoom-in;
+  -webkit-user-drag: none;
+}
+
+.image-viewer.is-zoomed .image-viewer__img {
+  cursor: grab;
+}
+
+.image-viewer.is-zoomed .image-viewer__img:active {
+  cursor: grabbing;
+}
+
+.image-viewer__img.is-animating {
+  transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.image-viewer__close {
+  position: absolute;
+  top: max(12px, env(safe-area-inset-top));
+  right: max(12px, env(safe-area-inset-right));
+  color: #f4efe2;
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 255, 255, 0.18);
+  cursor: pointer;
+}
+
+.image-viewer__close:hover {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.18);
+}
+
+@keyframes image-viewer-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .image-viewer,
+  .image-viewer__img.is-animating {
+    animation: none;
+    transition: none;
   }
 }
