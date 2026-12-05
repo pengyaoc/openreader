@@ -3552,3 +3552,29 @@ and an embedded Substack post showed as one long underlined paragraph.
   `_repair_embeds` rebuilds the body of an already-stored, non-hydrated
   feed entry that contains embeds when today's processing differs. The
   affected articles fix themselves on the next refresh after deploy.
+
+## 2026-12-05 — iOS 26 toolbar blur, second try: fixed, opaque top bars
+
+The reader's toolbar was blurred again on the iPhone Home Screen app on
+current iOS 26, after the 2026-11-22 fix (solid status bar). On recent
+26.x, WebKit picks the status-bar colour from a fixed or sticky element
+with a solid background at the top edge (WebKit bugs 305546, 314720), and
+blurs the edge when it finds none. Neither screen had one: `.reader-bar`
+was transparent and in flow inside the full-screen fixed `.reader-overlay`
+(which, per the 11-22 entry, iOS doesn't take for a header), and the
+list's `.main__header` wasn't fixed at all.
+
+Change (CSS only): `.reader-bar` is `position: fixed` with the reader's
+background, and `.reader-overlay` reserves its height with `padding-top`.
+At ≤760px, `.main__header` does the same when it's the top element (not
+under the read-only banner), with `.main` padded via `:has()`.
+
+Checked in Playwright WebKit (iPhone 15 Pro emulation and 1280×800,
+mocked API): boxes of the bars, buttons, first row and article title are
+unchanged; list screenshots are pixel-identical; the reader differs only
+by the swipe-hint animation, which also differs run to run; desktop is
+pixel-identical; chat (full-screen on phone, docked on desktop) still
+sits correctly. Not verified on iOS 26 itself: the edge blur is drawn by
+UIKit, and this Mac (macOS 15.1) can't run Xcode 26's simulator. Not
+covered: the phone's full-screen chat panel and the read-only banner,
+which still lack a fixed solid top bar of their own.

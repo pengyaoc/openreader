@@ -858,8 +858,23 @@ kbd {
   }
 }
 
+/* The bar is its own fixed, opaque box at the top (the overlay reserves
+   its height with padding-top) because that's what iOS 26 looks for before
+   blurring the top edge of the page: when a fixed or sticky element with a
+   solid background touches the edge, iOS extends its colour under the
+   status bar instead of blurring. The full-screen fixed overlay alone
+   wasn't taken for a header (docs/WORKLOG.md, 2026-11-22 and 2026-12-05). */
+.reader-overlay {
+  padding-top: var(--bar-height);
+}
+
 .reader-bar {
-  position: relative;
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 3;
+  background: var(--bg-overlay);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2112,6 +2127,21 @@ html:has(.reader-overlay) {
     padding: env(safe-area-inset-top) 16px 0;
   }
 
+  /* Fixed and opaque for the same reason as .reader-bar: iOS 26 then tints
+     the status bar from it instead of blurring it. Only when it's the top
+     element: with the read-only banner above it, it stays in flow. */
+  .main > .main__header:first-child {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    z-index: 3;
+    background: var(--bg);
+  }
+  .main:has(> .main__header:first-child) {
+    padding-top: calc(env(safe-area-inset-top) + var(--bar-height));
+  }
+
   .readonly-banner {
     padding-top: calc(env(safe-area-inset-top) + 8px);
   }
@@ -2139,6 +2169,10 @@ html:has(.reader-overlay) {
   .article-row__thumb {
     width: 64px;
     height: 64px;
+  }
+
+  .reader-overlay {
+    padding-top: calc(env(safe-area-inset-top) + var(--bar-height));
   }
 
   .reader-bar {
