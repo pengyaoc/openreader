@@ -3578,3 +3578,28 @@ sits correctly. Not verified on iOS 26 itself: the edge blur is drawn by
 UIKit, and this Mac (macOS 15.1) can't run Xcode 26's simulator. Not
 covered: the phone's full-screen chat panel and the read-only banner,
 which still lack a fixed solid top bar of their own.
+
+## 2026-12-05 — WordPress/Twemoji emoji images rendered as block figures
+
+Reported on 爱范儿 早报: every emoji bullet in the morning-briefing TOC (and
+inline emojis in paragraphs/headings) rendered as a large 72×72 block image
+on its own line with full figure margins.
+
+- **Root cause:** WordPress's `wp_staticize_emoji_for_email` turns Unicode
+  emoji in RSS feeds into `<img src="https://s.w.org/images/core/emoji/…"
+  alt="🔐" class="wp-smiley" style="height: 1em; max-height: 1em;">`.
+  `_apply_inline_presentation` only inspected pixel `width`, so `nh3`
+  stripped `class`/`style`, `proxy_image_urls` omitted `.icon`, and
+  `.reader-body img` laid each 72×72 PNG out as a block figure (also
+  triggering dozens of `/api/img` fetches and opening the image viewer).
+- **Ingest fix (`textutil.py`):** `_apply_inline_presentation` restores
+  WordPress `wp-smiley` / Twemoji / emoji-CDN `<img>` tags to their native
+  Unicode `alt` text inline (preserving spacing when wrapped in a
+  `margin-right` spacer `<span>`), and falls back to `em`/small-`px`
+  `height` for non-emoji inline icons (e.g. custom `:shortcode:` emoji) so
+  they get tagged `.icon`.
+- **Existing rows:** `refresh.py`'s `_repair_stored_body` (generalized from
+  `_repair_embeds`) rebuilds stored feed rows carrying emoji images on the
+  next refresh, and `ArticleReader.tsx`'s `withInlineEmojis` restores stored
+  emoji `<img>` tags at render time so older/archived rows fix themselves
+  immediately without a DB migration.

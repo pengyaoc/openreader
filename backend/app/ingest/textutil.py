@@ -73,10 +73,61 @@ _HIDDEN_STYLE = re.compile(
     re.IGNORECASE,
 )
 _STYLE_PX = re.compile(r"(?:^|;)\s*(max-width|width)\s*:\s*(\d+(?:\.\d+)?)px", re.IGNORECASE)
+_STYLE_HEIGHT_PX = re.compile(r"(?:^|;)\s*(max-height|height)\s*:\s*(\d+(?:\.\d+)?)px", re.IGNORECASE)
+_STYLE_EM = re.compile(
+    r"(?:^|;)\s*(max-width|width|max-height|height)\s*:\s*(\d+(?:\.\d+)?)r?em", re.IGNORECASE
+)
+_RIGHT_GAP_STYLE = re.compile(
+    r"(?:^|;)\s*(?:margin|padding)-right\s*:\s*(\d+(?:\.\d+)?)(?:px|r?em)", re.IGNORECASE
+)
+
+# WordPress (`wp_staticize_emoji_for_email`) and similar platforms replace
+# native Unicode emoji with 72x72 PNGs styled `height: 1em` and carrying the
+# character in `alt`. Once sanitizing strips `style`/`class`, those blow up
+# into giant block figures (found live on 爱范儿 早报, 2026-12-05).
+_EMOJI_CLASSES = frozenset({"wp-smiley", "emoji"})
+_EMOJI_URL_RE = re.compile(
+    r"(?:"
+    r"s\.w\.org/images/core/emoji/"
+    r"|twemoji\.maxcdn\.com/"
+    r"|/twemoji(?:[@/]|$)"
+    r"|abs\.twimg\.com/emoji/"
+    r"|github\.githubassets\.com/images/icons/emoji/unicode/"
+    r")",
+    re.IGNORECASE,
+)
+_EMOJI_ALT_MAX_LEN = 16
 
 # At or below this declared width, an image is an inline icon (a link arrow,
 # a social glyph), not a figure — rendered inline rather than as a block.
 ICON_MAX_WIDTH = 48
+_EM_ICON_PX = 20
+
+
+def _emoji_alt_text(img) -> str | None:
+    """If `img` is a CMS-generated emoji image (WordPress wp-smiley, Twemoji,
+    etc.) carrying its Unicode character in `alt`, return that text so it can
+    be restored inline instead of rendered as a block image."""
+    alt = (img.attributes.get("alt") or "").strip()
+    if not alt or len(alt) > _EMOJI_ALT_MAX_LEN:
+        return None
+    # Custom Slack/Mastodon shortcodes like `:blobcat:` stay images rather
+    # than degrading into raw shortcode text.
+    if alt.startswith(":") and alt.endswith(":"):
+        return None
+    src = img.attributes.get("src") or ""
+    if _EMOJI_URL_RE.search(src):
+        return alt
+    classes = set((img.attributes.get("class") or "").lower().split())
+    if "wp-smiley" in classes:
+        return alt
+    if "emoji" in classes and not any("a" <= ch.lower() <= "z" for ch in alt):
+        return alt
+    return None
+
+
+def _has_right_gap(style: str) -> bool:
+    return any(float(val) > 0 for val in _RIGHT_GAP_STYLE.findall(style))
 
 
 def _declared_img_width(img) -> int | None:
@@ -91,15 +142,38 @@ def _declared_img_width(img) -> int | None:
     return int(value) if value else None
 
 
+def _declared_icon_size(img) -> int | None:
+    """Fallback size for inline icons that omit `width` and size themselves
+    only with `height`/`max-height` in em/rem (e.g. `height: 1em` custom
+    emoji) or small px `height` (<= ICON_MAX_WIDTH)."""
+    style = img.attributes.get("style") or ""
+    em_sizes = [float(v) for _, v in _STYLE_EM.findall(style) if float(v) > 0]
+    if em_sizes and min(em_sizes) <= 2.5:
+        return min(ICON_MAX_WIDTH, max(12, round(min(em_sizes) * _EM_ICON_PX)))
+    height_attr = (img.attributes.get("height") or "").strip()
+    if height_attr.isdigit():
+        h = int(height_attr)
+        if 2 < h <= ICON_MAX_WIDTH:
+            return h
+    found = {k.lower(): float(v) for k, v in _STYLE_HEIGHT_PX.findall(style)}
+    value = found.get("height", found.get("max-height"))
+    if value and 2 < value <= ICON_MAX_WIDTH:
+        return int(value)
+    return None
+
+
 def _apply_inline_presentation(html: str) -> str:
     """Carries over the parts of inline presentation that sanitizing would
     otherwise lose but that change what the reader should see: drops
-    elements the source hid, and pins each <img> to the width the source
-    declared. Without the latter a 2x-retina 184px logo renders at its
+    elements the source hid, restores WordPress/Twemoji emoji <img>s back to
+    their native Unicode `alt` text, and pins each remaining <img> to the
+    width the source declared (or inline icon size when only height/em was
+    declared). Without the latter a 2x-retina 184px logo renders at its
     full natural width — the masthead blowup newsletters showed. Tracking
     pixels (≤2px) are dropped outright. Applies to every source: a feed
     that hides something inline meant it hidden too."""
-    if "style" not in html and "hidden" not in html and "<img" not in html:
+    lower = html.lower()
+    if "style" not in lower and "hidden" not in lower and "<img" not in lower:
         return html
     tree = HTMLParser(f"<body>{html}</body>")
     for node in tree.css("[style], [hidden]"):
@@ -107,11 +181,30 @@ def _apply_inline_presentation(html: str) -> str:
         if "hidden" in attrs or _HIDDEN_STYLE.search(attrs.get("style") or ""):
             node.decompose()
     for img in tree.css("img"):
+        emoji_alt = _emoji_alt_text(img)
+        if emoji_alt is not None:
+            parent = img.parent
+            # Feeds like 爱范儿 早报 wrap each emoji in a fixed-width/margin-right
+            # <span> with no space before the following text; preserve that gap
+            # when sanitizing strips the span's inline style.
+            if (
+                parent is not None
+                and parent.tag == "span"
+                and not parent.text(deep=True).strip()
+                and len(list(parent.iter())) == 1
+                and _has_right_gap(parent.attributes.get("style") or "")
+            ):
+                parent.replace_with(f"{emoji_alt} ")
+            else:
+                img.replace_with(emoji_alt)
+            continue
         width = _declared_img_width(img)
         height = (img.attributes.get("height") or "").strip()
         if (width is not None and width <= 2) or (height.isdigit() and int(height) <= 2):
             img.decompose()
             continue
+        if width is None:
+            width = _declared_icon_size(img)
         for attr in ("width", "height"):
             if attr in img.attributes:
                 del img.attrs[attr]

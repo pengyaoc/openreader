@@ -299,3 +299,60 @@ def test_youtube_iframe_becomes_thumbnail_link():
     out = sanitize_html('<iframe src="https://www.youtube-nocookie.com/embed/DEy6EuZp9IY?rel=0"></iframe>')
     assert 'href="https://www.youtube.com/watch?v=DEy6EuZp9IY"' in out
     assert "i.ytimg.com/vi/DEy6EuZp9IY/hqdefault.jpg" in out
+
+
+def test_wordpress_emoji_image_becomes_inline_unicode_text():
+    # WordPress replaces Unicode emoji in RSS feeds with 72x72 wp-smiley PNGs
+    # styled `height: 1em` — once style/class are stripped they blew up into
+    # block figures (found live on 爱范儿 早报, 2026-12-05).
+    html = (
+        '<p><img src="https://s.w.org/images/core/emoji/17.0.2/72x72/1f517.png" '
+        'alt="🔗" class="wp-smiley" style="height: 1em; max-height: 1em;" /> '
+        '相关阅读：<a href="https://example.com">link</a></p>'
+    )
+    out = proxy_image_urls(html)
+    assert "<img" not in out
+    assert "/api/img" not in out
+    assert "<p>🔗 相关阅读：" in out
+
+
+def test_wordpress_emoji_in_spaced_span_preserves_gap():
+    html = (
+        '<p><span style="display: inline-block; width: 30px; margin-right: 6px;">'
+        '<img src="https://s.w.org/images/core/emoji/17.0.2/72x72/1f510.png" '
+        'alt="🔐" class="wp-smiley" style="height: 1em; max-height: 1em;" />'
+        '</span>苹果、OpenAI 等八家科技巨头</p>'
+    )
+    out = proxy_image_urls(html)
+    assert out == "<p>🔐 苹果、OpenAI 等八家科技巨头</p>"
+
+
+def test_twemoji_cdn_image_becomes_inline_text():
+    html = '<p>Launch <img src="https://cdn.jsdelivr.net/gh/twitter/twemoji@14/assets/svg/1f680.svg" alt="🚀">!</p>'
+    assert sanitize_html(html) == "<p>Launch 🚀!</p>"
+
+
+def test_custom_shortcode_emoji_stays_an_inline_icon():
+    # Custom Slack/Mastodon emoji (`:blobcat:`) should not degrade to literal
+    # shortcode text; its `height: 1em` keeps it inline as `.icon` instead.
+    html = (
+        '<p>Nice <img class="emoji" src="https://mastodon.example/custom/blob.png" '
+        'alt=":blobcat:" style="height: 1em; max-height: 1em;"></p>'
+    )
+    out = proxy_image_urls(html)
+    assert "<img" in out
+    assert 'class="icon"' in out
+    assert 'width="20"' in out
+
+
+def test_height_only_small_icon_becomes_inline_icon():
+    html = '<p>Note <img src="https://x/badge.png" height="16"> here</p>'
+    out = proxy_image_urls(html)
+    assert 'class="icon"' in out
+    assert 'width="16"' in out
+
+
+def test_emoji_class_with_prose_alt_is_not_turned_into_text():
+    html = '<p><img class="emoji" src="https://x/photo.jpg" alt="happy dog"></p>'
+    out = sanitize_html(html)
+    assert "<img" in out

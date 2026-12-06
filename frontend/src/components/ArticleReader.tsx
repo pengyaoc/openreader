@@ -66,6 +66,38 @@ function withApiBase(html: string): string {
   return html.replaceAll('"/api/img?', `"${API_BASE}/api/img?`)
 }
 
+const EMOJI_IMG_SRC_RE =
+  /s\.w\.org(?:\/|%2f)images(?:\/|%2f)core(?:\/|%2f)emoji(?:\/|%2f)|twemoji\.maxcdn\.com(?:\/|%2f)|(?:\/|%2f)twemoji(?:[@/]|%40|%2f)|abs\.twimg\.com(?:\/|%2f)emoji(?:\/|%2f)|github\.githubassets\.com(?:\/|%2f)images(?:\/|%2f)icons(?:\/|%2f)emoji(?:\/|%2f)unicode(?:\/|%2f)/i
+const EMOJI_IMG_TAG_RE = /(<span>\s*)?(<img\b[^>]*>)(\s*<\/span>)?/gi
+const IMG_SRC_ATTR_RE = /\bsrc="([^"]*)"/i
+const IMG_ALT_ATTR_RE = /\balt="([^"]*)"/i
+const NO_TRAILING_SPACE_BEFORE_RE = /[\s<.,!?:;)\]}>。，！？：；）】》]/
+
+// Rows ingested before 2026-12-05 kept WordPress wp-smiley / Twemoji 72x72
+// PNGs as bare <img> tags (which render as block figures). Restore them to
+// their inline Unicode `alt` text at render time so older/archived rows render
+// cleanly without a DB migration.
+function withInlineEmojis(html: string): string {
+  if (!EMOJI_IMG_SRC_RE.test(html)) return html
+  return html.replace(
+    EMOJI_IMG_TAG_RE,
+    (match, openSpan: string | undefined, imgTag: string, closeSpan: string | undefined, offset: number) => {
+      const src = IMG_SRC_ATTR_RE.exec(imgTag)?.[1] ?? ''
+      if (!EMOJI_IMG_SRC_RE.test(src)) return match
+      const alt = (IMG_ALT_ATTR_RE.exec(imgTag)?.[1] ?? '').trim()
+      if (!alt || alt.length > 20 || (alt.startsWith(':') && alt.endsWith(':')) || /[<>]/.test(alt)) {
+        return match
+      }
+      if (openSpan && closeSpan) {
+        const nextChar = html[offset + match.length] ?? ''
+        const space = nextChar && !NO_TRAILING_SPACE_BEFORE_RE.test(nextChar) ? ' ' : ''
+        return `${alt}${space}`
+      }
+      return `${openSpan ?? ''}${alt}${closeSpan ?? ''}`
+    },
+  )
+}
+
 // Rows ingested since 2026-10-27 already carry loading="lazy" on every image
 // after the first (proxy_image_urls). This gives older rows the same
 // treatment at render time, so opening one doesn't fetch every image through
@@ -403,7 +435,9 @@ export function ArticleReader({
                 <div
                   className="reader-body"
                   dangerouslySetInnerHTML={{
-                    __html: withLazyImages(withApiBase(article.content_html || `<p>${article.excerpt}</p>`)),
+                    __html: withLazyImages(
+                      withApiBase(withInlineEmojis(article.content_html || `<p>${article.excerpt}</p>`)),
+                    ),
                   }}
                 />
               )}

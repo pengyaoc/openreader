@@ -993,3 +993,25 @@ def test_refresh_rebuilds_stored_body_of_entry_with_embeds(tmp_path):
     assert report["sources"][0]["new"] == 0
     body = conn.execute("SELECT content_html FROM articles").fetchone()[0]
     assert body.startswith("<blockquote><p>hi</p>")
+
+
+def test_refresh_rebuilds_stored_body_of_entry_with_wordpress_emojis(tmp_path):
+    # Bodies stored before the 2026-12-05 fix rendered WordPress wp-smiley
+    # 72x72 PNGs as block figures; refresh repairs them on re-sighting.
+    conn = connect(tmp_path / "reader.db")
+    init_schema(conn)
+    source = Source(key="s1", type="rss", title="Source 1", folder="Test", url="https://x/feed")
+    feed = """<?xml version="1.0" encoding="utf-8"?><rss version="2.0"
+      xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel>
+      <item><title>T</title><link>https://x.test/p</link><guid>g1</guid>
+      <content:encoded><![CDATA[<p><span style="margin-right: 6px;"><img src="https://s.w.org/images/core/emoji/17.0.2/72x72/1f510.png" alt="🔐" class="wp-smiley" style="height: 1em;" /></span>Headline</p>]]></content:encoded>
+      </item></channel></rss>""".encode()
+    refresh_all(conn, [source], fetcher=make_fetcher({"s1": feed}))
+    conn.execute("UPDATE articles SET content_html = '<p><img src=\"/api/img?url=old\" alt=\"🔐\"></p>'")
+    conn.commit()
+
+    report = refresh_all(conn, [source], fetcher=make_fetcher({"s1": feed}))
+
+    assert report["sources"][0]["new"] == 0
+    body = conn.execute("SELECT content_html FROM articles").fetchone()[0]
+    assert body == "<p>🔐 Headline</p>"
