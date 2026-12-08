@@ -289,17 +289,47 @@ def _youtube_html(node) -> str:
     )
 
 
+def _sspai_comments_html(node) -> str:
+    """少数派 (sspai) shows each 派早报 item's top comments as a Vue widget:
+    avatar link, then the text. Sanitized as-is they ran together as bare
+    avatars and text. Rebuilt as a quote of "author：text" lines."""
+    lines = []
+    for brief in node.css(".common__comment__brief"):
+        avatar = brief.css_first(".common__comment__brief__author img")
+        body = brief.css_first(".common__text__brief__text")
+        text = " ".join(body.text(deep=True).split()) if body else ""
+        if not text:
+            continue
+        author = (avatar.attributes.get("alt") or "").strip() if avatar else ""
+        lines.append(f"<p><strong>{_esc(author)}</strong>：{_esc(text)}</p>" if author else f"<p>{_esc(text)}</p>")
+    return f"<blockquote>{''.join(lines)}</blockquote>" if lines else ""
+
+
+def _drop(_node) -> str:
+    return ""
+
+
 def _rewrite_embeds(html: str) -> str:
     """Turns embeds that only work with the publisher's own JS/CSS, or as
     an <iframe>, into plain HTML the sanitizer keeps and the reader can
-    show: Substack tweet and post embeds, and YouTube players."""
-    if "twitter-embed" not in html and "embedded-post" not in html and "<iframe" not in html:
+    show: Substack tweet and post embeds, YouTube players, and sspai's
+    comment widgets (comments kept as a quote; reaction counts, comment
+    buttons and per-item comment counts dropped)."""
+    if (
+        "twitter-embed" not in html
+        and "embedded-post" not in html
+        and "<iframe" not in html
+        and "comment__" not in html
+    ):
         return html
     tree = HTMLParser(f"<body>{html}</body>")
     rewrites = (
         ("div.twitter-embed", _tweet_html),
         ("div.embedded-post-wrap", _post_embed_html),
         ("iframe", _youtube_html),
+        ("div.comment__list", _sspai_comments_html),
+        ("div.comment__footer__wrapper", _drop),
+        ("span.morning__paper__abstract__item__comment", _drop),
     )
     changed = False
     for selector, build in rewrites:

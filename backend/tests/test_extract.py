@@ -109,3 +109,46 @@ def test_extract_content_selector_without_a_match_falls_back_to_the_heuristic():
     html = (FIXTURES / "article_page.html").read_text()
     result = extract_readable(html, content_selector="div.no-such-class")
     assert "first real paragraph" in result
+
+
+# 少数派 派早报 pages show each item's top comments, reaction counts and
+# per-item comment counts as Vue widgets. Sanitized as-is they became bare
+# avatar links, run-on comment text, a giant thumbs-up image and stray
+# numbers glued to the TOC titles (found live 2026-12-08).
+def _sspai_result() -> str:
+    html = (FIXTURES / "sspai_morning_paper.html").read_text()
+    return extract_readable(html, base_url="https://sspai.com/post/119311")
+
+
+def test_extract_sspai_comments_become_a_quote_of_author_and_text():
+    result = _sspai_result()
+    assert (
+        "<blockquote><p><strong>苍颜半夏</strong>：不玩游戏的话基础功能够用</p>"
+        "<p><strong>我不喜欢熬夜了</strong>：还是比todesk便宜不少的 我现在的全球+单通道也要750了, UU是多通道</p>"
+        "</blockquote>"
+    ) in result
+
+
+def test_extract_sspai_drops_avatars_reactions_and_comment_buttons():
+    result = _sspai_result()
+    assert "thumbnail/!32x32r" not in result  # avatars
+    assert "community/c5d7069b" not in result  # 赞 reaction image
+    assert "全部讨论" not in result
+    assert "/u/xuewuchen" not in result
+
+
+def test_extract_sspai_toc_titles_lose_their_comment_counts():
+    result = _sspai_result()
+    assert "<li><span>Google 推出 Gemini 4 Neon 模型</span></li>" in result
+    assert "<li><span>网易 UU 远程将于 12 月推出付费会员</span></li>" in result
+
+
+def test_extract_sspai_comment_list_without_comments_leaves_nothing():
+    html = (
+        "<article><p>" + "正文" * 40 + "</p>"
+        '<div class="comment__list"><div class="comment__list__more"><span>全部讨论 0</span></div></div>'
+        "</article>"
+    )
+    result = extract_readable(html)
+    assert "blockquote" not in result
+    assert "全部讨论" not in result

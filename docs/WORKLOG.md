@@ -3603,3 +3603,25 @@ on its own line with full figure margins.
   next refresh, and `ArticleReader.tsx`'s `withInlineEmojis` restores stored
   emoji `<img>` tags at render time so older/archived rows fix themselves
   immediately without a DB migration.
+
+## 2026-12-08 — 少数派 派早报 comments rendered as bare avatars and stray numbers
+
+Reported on a 派早报 (article 2222): each item's top comments showed as
+loose avatar images and run-on text, the reaction bar as a giant thumbs-up
+plus a count, and every TOC title had its comment count glued on
+("…未成年人禁令2").
+
+- **Root cause:** the sspai source uses `fetch_full_text`, so the body is
+  the extracted page. sspai renders comments (`div.comment__list` of
+  `.common__comment__brief`: avatar `<img alt=author>` + text div), the
+  reaction/comment-button bar (`div.comment__footer__wrapper`) and TOC
+  counts (`span.morning__paper__abstract__item__comment`) as Vue widgets.
+  Sanitizing strips their classes and layout, leaving the pieces.
+- **Fix (`textutil._rewrite_embeds`):** comment lists become a
+  `<blockquote>` of `<p><strong>author</strong>：text</p>` lines (avatars and
+  "全部讨论 N" dropped; an empty list leaves nothing); the footer bar and
+  TOC counts are dropped. Tests in `test_extract.py` against a fixture cut
+  from the live page (`fixtures/sspai_morning_paper.html`).
+- **Existing rows:** not repaired. Hydrated bodies are stored already
+  sanitized (classes gone), so only a re-fetch fixes them; new 派早报
+  articles are fixed on hydration.
