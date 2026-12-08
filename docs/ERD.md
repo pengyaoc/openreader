@@ -89,7 +89,7 @@ backend/app/
 │   ├── dedup.py              # URL canonicalization + content hash (pure)
 │   ├── textutil.py            # excerpt extraction, sanitize, image-proxy
 │   │                          # rewrite, newsletter-HTML whitespace tightening
-│   ├── extract.py             # readability heuristic + relative->absolute URLs
+│   ├── extract.py             # Trafilatura article extraction and CSS selector overrides
 │   ├── hydrate.py              # per-article full-text fetch (once, ever);
 │   │                            # hydrate_article (on-open) + hydrate_pending
 │   │                            # (batch, called from refresh)

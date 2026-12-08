@@ -271,9 +271,9 @@ with a message rather than silently failing — see §4.6.
 
 ## 7. Open questions / known gaps
 
-- The compact readability extractor (not a full Mozilla-Readability port)
-  occasionally pulls page chrome (e.g. a GitHub repo's file-listing table)
-  instead of the real article on unusual page layouts.
+- Full-text extraction uses Trafilatura on the publisher's HTML. Pages
+  that render their content with JavaScript or use unusual layouts can
+  still yield incomplete results.
 - A Gmail OAuth connector (`type: gmail`) existed early on but was removed
   2026-08-13: Google expires refresh tokens after 7 days for any app in
   "Testing" publishing status, and escaping that for a restricted scope

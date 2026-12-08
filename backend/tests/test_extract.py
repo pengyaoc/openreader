@@ -3,6 +3,8 @@ a full page and discarding nav/ad/footer chrome.
 """
 from pathlib import Path
 
+from selectolax.parser import HTMLParser
+
 from app.ingest.extract import extract_readable
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -38,6 +40,33 @@ def test_extract_keeps_images_in_the_main_content():
 
 def test_extract_returns_empty_string_for_no_body():
     assert extract_readable("<html></html>") == ""
+
+
+def test_extract_removes_non_article_blocks_from_a_shared_page_wrapper():
+    html = """<html><body><div class="page">
+      <div class="social-share"><p>Copy link to share this page with coworkers and friends.</p></div>
+      <article>
+        <h1>Making an old telescope useful again</h1>
+        <p>We restored an old telescope with a dented mirror and a mount that had spent years in an unheated shed.</p>
+        <p>First we replaced the worn gears and aligned the mirror. The
+          <a href="/field-notes">field notes</a> show how each adjustment changed the image.</p>
+        <figure><img src="/images/telescope.jpg" alt="The telescope after restoration"></figure>
+        <h2>The first night outside</h2>
+        <p>After dark, we set up on a hillside beyond the streetlights where it was easier to distinguish the faint rings of Saturn.</p>
+      </article>
+      <div class="related-stories"><h2>Related stories</h2>
+        <p>Explore more coverage and browse our most popular newsletters this week.</p>
+      </div>
+      <div class="newsletter"><p>Sign up for the publisher newsletter to have our favorite headlines delivered every morning.</p></div>
+    </div></body></html>"""
+    result = extract_readable(html, base_url="https://example.com/science/telescope")
+    assert "Copy link" not in result
+    assert "Related stories" not in result
+    assert "Sign up for the publisher newsletter" not in result
+    assert "<h2>The first night outside</h2>" in result
+    assert "the faint rings of Saturn" in result
+    assert 'href="https://example.com/field-notes"' in result
+    assert 'src="https://example.com/images/telescope.jpg"' in result
 
 
 def test_extract_resolves_relative_image_urls_against_base_url():
@@ -105,7 +134,7 @@ def test_extract_content_selector_resolves_relative_urls():
     assert 'src="https://site.example/i.png"' in result
 
 
-def test_extract_content_selector_without_a_match_falls_back_to_the_heuristic():
+def test_extract_content_selector_without_a_match_falls_back_to_general_extraction():
     html = (FIXTURES / "article_page.html").read_text()
     result = extract_readable(html, content_selector="div.no-such-class")
     assert "first real paragraph" in result
@@ -121,12 +150,12 @@ def _sspai_result() -> str:
 
 
 def test_extract_sspai_comments_become_a_quote_of_author_and_text():
-    result = _sspai_result()
-    assert (
-        "<blockquote><p><strong>苍颜半夏</strong>：不玩游戏的话基础功能够用</p>"
-        "<p><strong>我不喜欢熬夜了</strong>：还是比todesk便宜不少的 我现在的全球+单通道也要750了, UU是多通道</p>"
-        "</blockquote>"
-    ) in result
+    tree = HTMLParser(_sspai_result())
+    assert [node.text() for node in tree.css("blockquote p strong")] == ["苍颜半夏", "我不喜欢熬夜了"]
+    assert [node.text() for node in tree.css("blockquote p")] == [
+        "苍颜半夏：不玩游戏的话基础功能够用",
+        "我不喜欢熬夜了：还是比todesk便宜不少的 我现在的全球+单通道也要750了, UU是多通道",
+    ]
 
 
 def test_extract_sspai_drops_avatars_reactions_and_comment_buttons():
@@ -138,9 +167,11 @@ def test_extract_sspai_drops_avatars_reactions_and_comment_buttons():
 
 
 def test_extract_sspai_toc_titles_lose_their_comment_counts():
-    result = _sspai_result()
-    assert "<li><span>Google 推出 Gemini 4 Neon 模型</span></li>" in result
-    assert "<li><span>网易 UU 远程将于 12 月推出付费会员</span></li>" in result
+    tree = HTMLParser(_sspai_result())
+    assert [node.text() for node in tree.css("ol li")] == [
+        "Google 推出 Gemini 4 Neon 模型",
+        "网易 UU 远程将于 12 月推出付费会员",
+    ]
 
 
 def test_extract_sspai_comment_list_without_comments_leaves_nothing():

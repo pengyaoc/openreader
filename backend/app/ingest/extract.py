@@ -1,30 +1,14 @@
-"""Compact readability extraction: given a full page, find the element most
-likely to be the article body and discard nav/ad/footer chrome.
-
-Not a full Readability.js port — a density heuristic that's good enough for
-blog/news pages: strip known-noise tags outright, then score each remaining
-container by paragraph text length and pick the highest scorer.
-"""
+"""Extract readable article HTML from publisher pages."""
 from __future__ import annotations
 
 from urllib.parse import urljoin
 
 from selectolax.parser import HTMLParser
+from trafilatura import extract
 
-from app.ingest.textutil import sanitize_html
+from app.ingest.textutil import prepare_reader_html, sanitize_html
 
 _NOISE_TAGS = ("nav", "header", "footer", "aside", "script", "style", "form", "iframe")
-_CANDIDATE_SELECTOR = "article, main, div, section"
-_MIN_PARAGRAPH_LEN = 40
-
-
-def _score(node) -> int:
-    score = 0
-    for p in node.css("p"):
-        text = p.text(deep=True, separator=" ").strip()
-        if len(text) >= _MIN_PARAGRAPH_LEN:
-            score += len(text)
-    return score
 
 
 def _resolve_urls(node, base_url: str) -> None:
@@ -44,22 +28,16 @@ def _resolve_urls(node, base_url: str) -> None:
 def extract_readable(
     html: str, base_url: str | None = None, content_selector: str | None = None
 ) -> str:
-    """Returns sanitized HTML of the best-guess main content block, or ''
-    if no plausible article body is found. When base_url is given, relative
-    image/link URLs are resolved against it.
+    """Return sanitized main content, or an empty string when none is found.
 
-    content_selector (a source's config): when it matches something with
-    text, the article is every match, in page order, instead of the
-    heuristic's pick."""
-    tree = HTMLParser(html)
-    if tree.body is None:
-        return ""
-
-    for tag in _NOISE_TAGS:
-        for node in tree.css(tag):
-            node.decompose()
-
+    A configured selector takes precedence and keeps all nonempty matches in
+    page order. Relative image and link URLs resolve against the page URL.
+    """
     if content_selector:
+        tree = HTMLParser(html)
+        for tag in _NOISE_TAGS:
+            for node in tree.css(tag):
+                node.decompose()
         matches = [n for n in tree.css(content_selector) if n.text(deep=True).strip()]
         if matches:
             if base_url:
@@ -67,18 +45,16 @@ def extract_readable(
                     _resolve_urls(node, base_url)
             return sanitize_html("".join(node.html or "" for node in matches))
 
-    best = None
-    best_score = 0
-    for candidate in tree.css(_CANDIDATE_SELECTOR):
-        score = _score(candidate)
-        if score > best_score:
-            best = candidate
-            best_score = score
-
-    if best is None or best_score == 0:
-        return ""
-
-    if base_url:
-        _resolve_urls(best, base_url)
-
-    return sanitize_html(best.html or "")
+    # Precision mode skips Trafilatura's whole-page fallback, which can turn
+    # a navigation-heavy page into text when it finds little article content.
+    article = extract(
+        prepare_reader_html(html, full_document=True),
+        url=base_url,
+        output_format="html",
+        favor_precision=True,
+        include_comments=False,
+        include_links=True,
+        include_images=True,
+        include_formatting=True,
+    )
+    return sanitize_html(article).strip()

@@ -162,7 +162,7 @@ def _declared_icon_size(img) -> int | None:
     return None
 
 
-def _apply_inline_presentation(html: str) -> str:
+def _apply_inline_presentation(tree: HTMLParser) -> None:
     """Carries over the parts of inline presentation that sanitizing would
     otherwise lose but that change what the reader should see: drops
     elements the source hid, restores WordPress/Twemoji emoji <img>s back to
@@ -172,11 +172,7 @@ def _apply_inline_presentation(html: str) -> str:
     full natural width — the masthead blowup newsletters showed. Tracking
     pixels (≤2px) are dropped outright. Applies to every source: a feed
     that hides something inline meant it hidden too."""
-    lower = html.lower()
-    if "style" not in lower and "hidden" not in lower and "<img" not in lower:
-        return html
-    tree = HTMLParser(f"<body>{html}</body>")
-    for node in tree.css("[style], [hidden]"):
+    for node in reversed(tree.css("[style], [hidden]")):
         attrs = node.attributes
         if "hidden" in attrs or _HIDDEN_STYLE.search(attrs.get("style") or ""):
             node.decompose()
@@ -210,7 +206,6 @@ def _apply_inline_presentation(html: str) -> str:
                 del img.attrs[attr]
         if width:
             img.attrs["width"] = str(width)
-    return _body_inner_html(tree, html)
 
 
 def _esc(text: str | None) -> str:
@@ -309,20 +304,12 @@ def _drop(_node) -> str:
     return ""
 
 
-def _rewrite_embeds(html: str) -> str:
+def _rewrite_embeds(tree: HTMLParser) -> None:
     """Turns embeds that only work with the publisher's own JS/CSS, or as
     an <iframe>, into plain HTML the sanitizer keeps and the reader can
     show: Substack tweet and post embeds, YouTube players, and sspai's
     comment widgets (comments kept as a quote; reaction counts, comment
     buttons and per-item comment counts dropped)."""
-    if (
-        "twitter-embed" not in html
-        and "embedded-post" not in html
-        and "<iframe" not in html
-        and "comment__" not in html
-    ):
-        return html
-    tree = HTMLParser(f"<body>{html}</body>")
     rewrites = (
         ("div.twitter-embed", _tweet_html),
         ("div.embedded-post-wrap", _post_embed_html),
@@ -331,7 +318,6 @@ def _rewrite_embeds(html: str) -> str:
         ("div.comment__footer__wrapper", _drop),
         ("span.morning__paper__abstract__item__comment", _drop),
     )
-    changed = False
     for selector, build in rewrites:
         for node in tree.css(selector):
             replacement = build(node)
@@ -339,15 +325,32 @@ def _rewrite_embeds(html: str) -> str:
                 node.replace_with(HTMLParser(replacement).body.child)
             else:
                 node.decompose()
-            changed = True
-    return _body_inner_html(tree, html) if changed else html
+
+
+def prepare_reader_html(html: str, *, full_document: bool = False) -> str:
+    """Make visible embeds and inline presentation available to the reader.
+
+    Run before extracting article content so presentation cues survive HTML
+    normalization by the extractor.
+    """
+    lower = html.lower()
+    embeds = any(marker in lower for marker in ("twitter-embed", "embedded-post", "<iframe", "comment__"))
+    inline = any(marker in lower for marker in ("style", "hidden", "<img"))
+    if not embeds and not inline:
+        return html
+
+    tree = HTMLParser(html if full_document else f"<body>{html}</body>")
+    if embeds:
+        _rewrite_embeds(tree)
+    _apply_inline_presentation(tree)
+    return (tree.html or html) if full_document else _body_inner_html(tree, html)
 
 
 def sanitize_html(html: str | None) -> str:
     if not html:
         return ""
     return nh3.clean(
-        _apply_inline_presentation(_rewrite_embeds(html)),
+        prepare_reader_html(html),
         tags=_ALLOWED_TAGS,
         attributes=_ALLOWED_ATTRIBUTES,
         # Every link in article/newsletter/generated content is third-party,

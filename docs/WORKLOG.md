@@ -3625,3 +3625,19 @@ plus a count, and every TOC title had its comment count glued on
 - **Existing rows:** not repaired. Hydrated bodies are stored already
   sanitized (classes gone), so only a re-fetch fixes them; new 派早报
   articles are fixed on hydration.
+
+## 2026-12-08 — General article extraction for linked stories
+
+The Hacker News submission for Nano Banana 3 fetched the whole Google Blog
+article wrapper, including the share controls, newsletter signup and
+related-story cards. The previous extractor scored a container by the total
+length of its paragraphs, so those blocks boosted the outer wrapper's score.
+
+- `ingest/extract.py` now uses Trafilatura in precision mode for fetched
+  pages. Source `content_selector` overrides still take precedence. Reader
+  embed and visibility processing runs before extraction, and the result
+  goes through the existing sanitizer and image proxy.
+- Verified the original page through the hydration path. It retained the
+  article sections and nine images and dropped the surrounding controls
+  and recommendations. Existing cached bodies require re-extraction to
+  pick up the change.
