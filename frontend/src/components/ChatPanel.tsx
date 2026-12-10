@@ -285,6 +285,7 @@ export function ChatPanel({ articleId, articleTitle, autoFocus, onClose, tab, on
   const keyboardUp = fullscreen && viewport.keyboardUp
 
   const empty = messages.length === 0 && !shownPending
+  const showNewChat = tab === 'chat' && messages.length > 0
 
   return (
     <aside
@@ -296,51 +297,48 @@ export function ChatPanel({ articleId, articleTitle, autoFocus, onClose, tab, on
       aria-modal={fullscreen ? true : undefined}
       aria-label="Article assistant"
     >
-      <div className="chat-panel__head">
-        {fullscreen && (
-          <button className="chat-panel__done" onClick={onClose}>
-            Done
-          </button>
-        )}
-        {fullscreen && <span className="chat-panel__title">{articleTitle}</span>}
-        {fullscreen && (
-          <div className="assistant-tabs" role="tablist" aria-label="Article assistance" ref={tabsRef}>
-            {(['summary', 'chat'] as const).filter(t => t !== 'chat' || chatEnabled).map(t => (
-              <button key={t} id={`${panelId}-${t}-tab`} role="tab"
-                aria-selected={tab === t} aria-controls={`${panelId}-${t}`} tabIndex={tab === t ? 0 : -1}
-                onClick={() => { if (tab !== t) onTabChange(t) }}
-                onKeyDown={e => {
-                  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key) || !chatEnabled) return
-                  e.preventDefault()
-                  const next = e.key === 'Home' ? 'summary' : e.key === 'End' ? 'chat' : t === 'summary' ? 'chat' : 'summary'
-                  onTabChange(next)
-                  tabsRef.current?.querySelector<HTMLButtonElement>(`[id="${panelId}-${next}-tab"]`)?.focus()
-                }}>
-                <Icon name={t === 'summary' ? 'sparkles' : 'chat'} size={16} />
-                {t === 'summary' ? 'Summary' : 'Chat'}
+      {(fullscreen || showNewChat) && (
+        <div className="chat-panel__head">
+          {fullscreen && (
+            <>
+              <button className="chat-panel__done" onClick={onClose}>
+                Done
               </button>
-            ))}
-          </div>
-        )}
-        <div className="chat-panel__head-actions">
-          {tab === 'chat' && messages.length > 0 && (
-            <button
-              className="chat-panel__link"
-              disabled={clear.isPending || busy}
-              onClick={() => {
-                if (window.confirm('Start a new chat? This clears the conversation for this article.')) clear.mutate()
-              }}
-            >
-              New chat
-            </button>
+              <span className="chat-panel__title">{articleTitle}</span>
+              <div className="assistant-tabs" role="tablist" aria-label="Article assistance" ref={tabsRef}>
+                {(['summary', 'chat'] as const).filter(t => t !== 'chat' || chatEnabled).map(t => (
+                  <button key={t} id={`${panelId}-${t}-tab`} role="tab"
+                    aria-selected={tab === t} aria-controls={`${panelId}-${t}`} tabIndex={tab === t ? 0 : -1}
+                    onClick={() => { if (tab !== t) onTabChange(t) }}
+                    onKeyDown={e => {
+                      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key) || !chatEnabled) return
+                      e.preventDefault()
+                      const next = e.key === 'Home' ? 'summary' : e.key === 'End' ? 'chat' : t === 'summary' ? 'chat' : 'summary'
+                      onTabChange(next)
+                      tabsRef.current?.querySelector<HTMLButtonElement>(`[id="${panelId}-${next}-tab"]`)?.focus()
+                    }}>
+                    <Icon name={t === 'summary' ? 'sparkles' : 'chat'} size={16} />
+                    {t === 'summary' ? 'Summary' : 'Chat'}
+                  </button>
+                ))}
+              </div>
+            </>
           )}
-          {!fullscreen && (
-            <button className="icon-btn" onClick={onClose} title="Close panel (Esc)" aria-label="Close assistant">
-              <Icon name="close" />
-            </button>
+          {showNewChat && (
+            <div className="chat-panel__head-actions">
+              <button
+                className="chat-panel__link"
+                disabled={clear.isPending || busy}
+                onClick={() => {
+                  if (window.confirm('Start a new chat? This clears the conversation for this article.')) clear.mutate()
+                }}
+              >
+                New chat
+              </button>
+            </div>
           )}
         </div>
-      </div>
+      )}
 
       <div className="chat-panel__thread summary-panel" hidden={tab !== 'summary'}
         id={`${panelId}-summary`} role={fullscreen ? 'tabpanel' : 'region'}

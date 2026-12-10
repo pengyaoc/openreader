@@ -3698,3 +3698,8 @@ length of its paragraphs, so those blocks boosted the outer wrapper's score.
 - Release validation: all 420 backend tests, the production frontend build
   and frontend lint pass. Desktop has icon-only toolbar controls with no
   sidebar tabs; the phone panel retains Summary/Chat tabs.
+
+- Removed the desktop sidebar close button. The active Chat or Summary
+  toolbar button closes the panel. The desktop header appears when there is
+  a conversation to reset, and phones keep the Done button. Verified with
+  local fixtures at 1280px and 390px.
