@@ -279,19 +279,16 @@ export function ChatPanel({ articleId, articleTitle, openedQuestionId, autoFocus
     return () => panel.removeEventListener('keydown', trap)
   }, [fullscreen])
 
-  // Full screen: a drag inside the scrolling pane moves only that pane.
-  // Left alone, iOS hands a drag the pane can't take (it's at its top or
-  // bottom, or the finger is on the header or composer) to the article
-  // behind, or pans the whole visible area while the keyboard is up, and
-  // the panel jumps to follow. The input keeps its own touches, so moving
-  // the cursor and scrolling a long question still work.
+  // Full screen: the scroll pane keeps native edge bounce through CSS
+  // overscroll containment. Block drags on the header and composer chrome
+  // to keep iOS from panning the viewport while the keyboard is up. The
+  // input keeps its own touches for moving the cursor and scrolling text.
   useEffect(() => {
     const panel = panelRef.current
     if (!fullscreen || !panel) return
-    let lastY = 0
     let startY = 0
     const onStart = (e: TouchEvent) => {
-      lastY = startY = e.touches[0]?.clientY ?? 0
+      startY = e.touches[0]?.clientY ?? 0
     }
     // A tap on the input while it's not focused: focus it ourselves
     // without scrolling, as on open. iOS's own focus scrolls the page to
@@ -307,17 +304,8 @@ export function ChatPanel({ articleId, articleTitle, openedQuestionId, autoFocus
     const onMove = (e: TouchEvent) => {
       const target = e.target as Node
       if (inputRef.current?.contains(target)) return
-      const y = e.touches[0]?.clientY ?? lastY
-      const dy = y - lastY
-      lastY = y
       const scroller = panel.querySelector<HTMLElement>('.chat-panel__thread:not([hidden])')
-      if (!scroller || !scroller.contains(target)) {
-        e.preventDefault()
-        return
-      }
-      const atTop = scroller.scrollTop <= 0
-      const atBottom = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1
-      if ((dy > 0 && atTop) || (dy < 0 && atBottom)) e.preventDefault()
+      if (!scroller?.contains(target)) e.preventDefault()
     }
     panel.addEventListener('touchstart', onStart, { passive: true })
     panel.addEventListener('touchmove', onMove, { passive: false })

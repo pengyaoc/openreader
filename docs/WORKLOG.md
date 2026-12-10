@@ -3737,3 +3737,6 @@ length of its paragraphs, so those blocks boosted the outer wrapper's score.
   previously saved articles.
 - Verified the question list, toolbar navigation, summary swipes, and scroll
   position during controlled streams with local browser fixtures.
+- Mobile Chat and Summary allow native bounce on a new swipe at the end
+  of the pane. CSS keeps overscroll inside the panel, and touch drags on
+  the header and composer chrome still cannot pan the viewport.
