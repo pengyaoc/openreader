@@ -3,7 +3,7 @@
 // Desktop: a column docked right of the article. ≤760px: a full-screen
 // overlay sized to the space above the iOS keyboard (visualViewport), so
 // the input always sits right on top of it.
-import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, chatQueryKey, ConflictError, questionsQueryKey, type ChatThread, type SummaryProgress } from '../api'
 import { CHAT_FULLSCREEN_QUERY } from '../chatLayout'
@@ -93,22 +93,19 @@ interface Props {
   autoFocus: boolean
   onClose: () => void
   tab: 'summary' | 'chat'
-  onTabChange: (tab: 'summary' | 'chat') => void
+  onFollowUp: () => void
   summaryHtml: string | null
   summaryProgress?: SummaryProgress
   onSummarize: () => void
   chatEnabled: boolean
 }
 
-export function ChatPanel({ articleId, articleTitle, openedQuestionId, autoFocus, onClose, tab, onTabChange,
+export function ChatPanel({ articleId, articleTitle, openedQuestionId, autoFocus, onClose, tab, onFollowUp,
   summaryHtml, summaryProgress, onSummarize, chatEnabled }: Props) {
-  const panelId = useId()
   const summary = summaryHtml || summaryProgress?.html || ''
   const summaryBusy = summaryProgress?.pending ?? false
-  const tabsRef = useRef<HTMLDivElement>(null)
   const qc = useQueryClient()
   const fullscreen = useMediaQuery(CHAT_FULLSCREEN_QUERY)
-  const showTabs = fullscreen && chatEnabled
   const coarse = useMediaQuery('(pointer: coarse)')
   const viewport = useVisualViewport(fullscreen)
   const [pendingQuestion, setPendingQuestion] = useState<string | null>(null)
@@ -134,8 +131,7 @@ export function ChatPanel({ articleId, articleTitle, openedQuestionId, autoFocus
   const panelRef = useRef<HTMLElement>(null)
   const threadRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
-  const pendingJump = useRef(openedQuestionId)
-  const followAnswer = useRef(openedQuestionId === null)
+  const scrollOnOpen = useRef(true)
   const lastObservedMessageId = useRef<number | undefined>(undefined)
 
   useEffect(() => {
@@ -204,27 +200,31 @@ export function ChatPanel({ articleId, articleTitle, openedQuestionId, autoFocus
   const ask = (text: string) => {
     const question = text.trim()
     if (!canAsk || !question || question.length > MAX_QUESTION || busy) return
-    followAnswer.current = true
     send.mutate(question)
   }
 
-  // Open history links at the selected question. A follow-up scrolls to
-  // the new exchange, as it does when opening chat from the toolbar.
+  // Position the chat once when the conversation loads. Streaming and
+  // background refreshes leave the reader's scroll position alone.
   useLayoutEffect(() => {
     const el = threadRef.current
-    if (!el || tab !== 'chat') return
+    if (!el || tab !== 'chat' || !scrollOnOpen.current || lastMessageId === undefined) return
     if (openedQuestionId !== null) {
-      const target = pendingJump.current === null ? null
-        : el.querySelector<HTMLElement>(`[data-question-id="${pendingJump.current}"]`)
-      if (target) {
-        pendingJump.current = null
-        el.scrollTop += target.getBoundingClientRect().top - el.getBoundingClientRect().top - 28
-        target.focus({ preventScroll: true })
-        return
-      }
+      const target = el.querySelector<HTMLElement>(`[data-question-id="${openedQuestionId}"]`)
+      if (!target) return
+      el.scrollTop += target.getBoundingClientRect().top - el.getBoundingClientRect().top - 28
+      target.focus({ preventScroll: true })
+    } else {
+      el.scrollTop = el.scrollHeight
     }
-    if (followAnswer.current) el.scrollTop = el.scrollHeight
-  }, [messages.length, shownPending, partial, shownError?.message, tab, openedQuestionId, fullscreen])
+    scrollOnOpen.current = false
+  }, [lastMessageId, tab, openedQuestionId])
+
+  // Sending a question is an explicit action. Reveal it as soon as it is
+  // rendered, before the response arrives.
+  useLayoutEffect(() => {
+    const el = threadRef.current
+    if (el && pendingQuestion !== null) el.scrollTop = el.scrollHeight
+  }, [pendingQuestion])
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     // Desktop: Enter sends, Shift+Enter breaks the line. Touch keyboards
@@ -252,12 +252,10 @@ export function ChatPanel({ articleId, articleTitle, openedQuestionId, autoFocus
       return
     }
     if (tab === 'summary' || !autoFocus) {
-      const target = showTabs
-        ? tabsRef.current?.querySelector<HTMLElement>('[aria-selected="true"]')
-        : panelRef.current?.querySelector<HTMLElement>('.chat-panel__thread:not([hidden])')
+      const target = panelRef.current?.querySelector<HTMLElement>('.chat-panel__thread:not([hidden])')
       target?.focus({ preventScroll: true })
     }
-  }, [tab, autoFocus, showTabs, openedQuestionId])
+  }, [tab, autoFocus, openedQuestionId])
 
   // Fullscreen assistant owns keyboard navigation until Done/Escape closes it.
   useEffect(() => {
@@ -281,8 +279,8 @@ export function ChatPanel({ articleId, articleTitle, openedQuestionId, autoFocus
     return () => panel.removeEventListener('keydown', trap)
   }, [fullscreen])
 
-  // Full screen: a drag anywhere on the chat moves only the conversation.
-  // Left alone, iOS hands a drag the thread can't take (it's at its top or
+  // Full screen: a drag inside the scrolling pane moves only that pane.
+  // Left alone, iOS hands a drag the pane can't take (it's at its top or
   // bottom, or the finger is on the header or composer) to the article
   // behind, or pans the whole visible area while the keyboard is up, and
   // the panel jumps to follow. The input keeps its own touches, so moving
@@ -312,13 +310,13 @@ export function ChatPanel({ articleId, articleTitle, openedQuestionId, autoFocus
       const y = e.touches[0]?.clientY ?? lastY
       const dy = y - lastY
       lastY = y
-      const thread = threadRef.current
-      if (!thread || !thread.contains(target)) {
+      const scroller = panel.querySelector<HTMLElement>('.chat-panel__thread:not([hidden])')
+      if (!scroller || !scroller.contains(target)) {
         e.preventDefault()
         return
       }
-      const atTop = thread.scrollTop <= 0
-      const atBottom = thread.scrollTop + thread.clientHeight >= thread.scrollHeight - 1
+      const atTop = scroller.scrollTop <= 0
+      const atBottom = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1
       if ((dy > 0 && atTop) || (dy < 0 && atBottom)) e.preventDefault()
     }
     panel.addEventListener('touchstart', onStart, { passive: true })
@@ -352,30 +350,11 @@ export function ChatPanel({ articleId, articleTitle, openedQuestionId, autoFocus
         <div className="chat-panel__head">
           <button className="chat-panel__done" onClick={onClose}>Done</button>
           <span className="chat-panel__title">{articleTitle}</span>
-          {showTabs && <div className="assistant-tabs" role="tablist" aria-label="Article assistance" ref={tabsRef}>
-            {(['summary', 'chat'] as const).map(t => (
-              <button key={t} id={`${panelId}-${t}-tab`} role="tab"
-                aria-selected={tab === t} aria-controls={`${panelId}-${t}`} tabIndex={tab === t ? 0 : -1}
-                onClick={() => { if (tab !== t) onTabChange(t) }}
-                onKeyDown={e => {
-                  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return
-                  e.preventDefault()
-                  const next = e.key === 'Home' ? 'summary' : e.key === 'End' ? 'chat' : t === 'summary' ? 'chat' : 'summary'
-                  onTabChange(next)
-                  tabsRef.current?.querySelector<HTMLButtonElement>(`[id="${panelId}-${next}-tab"]`)?.focus()
-                }}>
-                <Icon name={t === 'summary' ? 'sparkles' : 'chat'} size={16} />
-                {t === 'summary' ? 'Summary' : 'Chat'}
-              </button>
-            ))}
-          </div>}
         </div>
       )}
 
       <div className="chat-panel__thread summary-panel" hidden={tab !== 'summary'}
-        id={`${panelId}-summary`} role={showTabs ? 'tabpanel' : 'region'}
-        aria-labelledby={showTabs ? `${panelId}-summary-tab` : undefined}
-        aria-label={showTabs ? undefined : 'AI summary'} tabIndex={0}>
+        role="region" aria-label="AI summary" tabIndex={0}>
         <div className="summary-panel__label">AI summary · Based on this article</div>
         {summary && <div className="reader-body chat-msg--answer" dangerouslySetInnerHTML={{ __html: summary }} />}
         {(summaryBusy || (!summary && !summaryProgress?.error)) && (
@@ -389,21 +368,15 @@ export function ChatPanel({ articleId, articleTitle, openedQuestionId, autoFocus
             <button className="chat-panel__link" onClick={onSummarize}>Retry summary</button>
           </div>
         )}
-        {summary && !summaryBusy && !summaryProgress?.error && chatEnabled && (
-          <button className="summary-panel__followup" onClick={() => onTabChange('chat')}>
+        {!fullscreen && summary && !summaryBusy && !summaryProgress?.error && chatEnabled && (
+          <button className="summary-panel__followup" onClick={onFollowUp}>
             Ask a follow-up <Icon name="chevronRight" size={16} />
           </button>
         )}
       </div>
 
       <div className="chat-panel__thread" ref={threadRef} hidden={tab !== 'chat'}
-        onScroll={(e) => {
-          const el = e.currentTarget
-          followAnswer.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48
-        }}
-        id={`${panelId}-chat`} role={showTabs ? 'tabpanel' : 'region'}
-        aria-labelledby={showTabs ? `${panelId}-chat-tab` : undefined}
-        aria-label={showTabs ? undefined : 'Article chat'} tabIndex={0}>
+        role="region" aria-label="Article chat" tabIndex={0}>
         {thread.isLoading ? (
           <div className="chat-panel__status">Loading…</div>
         ) : thread.isError && !thread.data ? (

@@ -51,13 +51,6 @@ export interface QuestionArticle {
   latest_question_id: number
 }
 
-export interface ArticleQuestion {
-  id: number
-  question: string
-  asked_at: string
-  answer_html: string | null
-}
-
 export interface Article {
   id: number
   source_id: number
@@ -337,9 +330,6 @@ export const api = {
       body: JSON.stringify({ q: query, before, limit }),
     }).then((r) => json<QuestionArticle[]>(r))
   },
-
-  articleQuestions: (id: number) =>
-    apiFetch(`/api/questions/${id}`).then((r) => json<ArticleQuestion[]>(r)),
 
   articles: (params: {
     view?: string

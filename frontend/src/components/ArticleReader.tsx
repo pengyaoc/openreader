@@ -439,9 +439,9 @@ export function ArticleReader({
           articleId={article.id}
           openedQuestionId={questionTarget}
           tab={panelTab}
-          onTabChange={(tab) => {
-            if (tab === 'summary') openSummary()
-            else { setPanelTab('chat'); setChatFocus(false) }
+          onFollowUp={() => {
+            setPanelTab('chat')
+            setChatFocus(false)
           }}
           summaryHtml={article.llm_summary_html}
           summaryProgress={summaryProgress.data}

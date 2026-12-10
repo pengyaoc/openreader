@@ -3725,3 +3725,15 @@ length of its paragraphs, so those blocks boosted the outer wrapper's score.
 - A reopened chat can recover recent failed turns and retry them. My
   questions keeps search text in the request body, and links restore the
   selected exchange on reload.
+
+### Mobile assistant and question navigation follow-up
+
+- My questions opens the article and its chat at the latest question in one
+  step. Closing the article returns focus to the selected row.
+- On mobile, Done returns to the article toolbar, where readers can open
+  Chat or Summary. Both panes accept vertical swipes and keep their scroll
+  position as streamed text arrives.
+- The reader hides extracted image tags with no source, including tags in
+  previously saved articles.
+- Verified the question list, toolbar navigation, summary swipes, and scroll
+  position during controlled streams with local browser fixtures.

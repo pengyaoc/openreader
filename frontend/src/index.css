@@ -621,42 +621,26 @@ a {
   font-size: 16px;
 }
 
-.questions-list__article {
-  border-bottom: 1px solid var(--line);
-}
-
 .questions-list__row {
   width: 100%;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 4px 12px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
   padding: 14px 12px;
   border: 0;
+  border-bottom: 1px solid var(--line);
   background: transparent;
   color: var(--ink);
   font: inherit;
   text-align: left;
 }
 
-.questions-list__row:hover,
-.questions-list__row[aria-expanded='true'] {
+.questions-list__row:hover {
   background: var(--bg-hover);
 }
 
 .questions-list__row > span {
-  grid-column: 1;
   overflow-wrap: anywhere;
-}
-
-.questions-list__row > svg {
-  grid-column: 2;
-  grid-row: 1 / 4;
-  color: var(--ink-dim);
-}
-
-.questions-list__row[aria-expanded='true'] > svg {
-  transform: rotate(90deg);
 }
 
 .questions-list__title {
@@ -681,34 +665,6 @@ a {
 .questions-list__status {
   margin: 0;
   padding: 14px 12px;
-}
-
-.questions-list__exchanges {
-  padding: 4px 12px 12px;
-}
-
-.questions-list__exchange {
-  padding: 8px 4px;
-  overflow-wrap: anywhere;
-}
-
-.questions-list__exchange + .questions-list__exchange {
-  border-top: 1px solid var(--line);
-}
-
-.questions-list__exchange summary {
-  min-height: 32px;
-  padding: 6px 0;
-  cursor: pointer;
-  white-space: pre-wrap;
-}
-
-.questions-list__answer {
-  padding: 8px 0;
-}
-
-.questions-list__exchange > button {
-  padding: 8px 0;
 }
 
 .pull-indicator {
@@ -1366,6 +1322,12 @@ html:has(.reader-overlay) {
   border-radius: var(--radius);
   margin: 8px 0 26px;
   display: block;
+}
+
+/* Extracted HTML can contain source-less image tags. Their block margins
+   would otherwise leave blank gaps, including in already saved articles. */
+.reader-body img:not([srcset]):is(:not([src]), [src='']) {
+  display: none;
 }
 
 /* Click/tap opens the image viewer (ArticleReader's ImageViewer). */
@@ -2477,6 +2439,8 @@ html:has(.reader-overlay) {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  /* Keep the same scroll offset as streamed HTML is replaced. */
+  overflow-anchor: none;
   overscroll-behavior: contain;
   padding: 24px var(--chat-gutter);
   display: flex;
@@ -2684,7 +2648,6 @@ html:has(.reader-overlay) {
   .chat-panel--full .chat-panel__head {
     /* Below the status bar / camera island. */
     padding: calc(env(safe-area-inset-top) + 8px) 14px 0;
-    flex-wrap: wrap;
     font-size: 15px;
   }
   .chat-panel--full .chat-panel__title {
@@ -2795,35 +2758,6 @@ html:has(.reader-overlay) {
 .chat-panel__composer[hidden] {
   display: none;
 }
-.assistant-tabs {
-  display: flex;
-  align-self: stretch;
-  flex: 1;
-  gap: 20px;
-}
-.chat-panel--full .assistant-tabs {
-  order: 4;
-  flex-basis: 100%;
-}
-.assistant-tabs button {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  min-height: 48px;
-  padding: 0 2px;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  background: none;
-  color: var(--ink-dim);
-  font: inherit;
-  font-size: 14px;
-  cursor: pointer;
-}
-.assistant-tabs button[aria-selected='true'] {
-  border-bottom-color: var(--amber);
-  color: var(--amber-dim);
-}
-.assistant-tabs button:focus-visible,
 .summary-panel__followup:focus-visible {
   outline: 2px solid var(--amber-dim);
   outline-offset: -2px;

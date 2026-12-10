@@ -1,7 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
+import { useInfiniteQuery } from '@tanstack/react-query'
 import { api, questionsQueryKey, type ArticleListItem } from '../api'
-import { Icon } from './Icon'
 
 // Pull-to-refresh tuning — see docs/superpowers/specs/2026-08-21-pull-to-refresh-design.md.
 const PULL_RESISTANCE = 0.5
@@ -269,7 +268,6 @@ export function QuestionsList({ hidden, onOpen }: {
 }) {
   const [search, setSearch] = useState('')
   const [query, setQuery] = useState('')
-  const [expandedId, setExpandedId] = useState<number | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const returnTo = useRef<{ trigger: HTMLButtonElement; scrollTop: number } | null>(null)
   const history = useInfiniteQuery({
@@ -325,67 +323,28 @@ export function QuestionsList({ hidden, onOpen }: {
             {query ? 'No matching questions or articles.' : 'Questions you ask in article chats will appear here.'}
           </p>
         )}
-        {rows.map((row) => {
-          const expanded = expandedId === row.article_id
-          return (
-            <div className="questions-list__article" key={row.article_id}>
-              <button
-                className="questions-list__row"
-                aria-expanded={expanded}
-                onClick={() => setExpandedId(expanded ? null : row.article_id)}
-              >
-                <span className="questions-list__title">{row.title}</span>
-                <span className="questions-list__preview">{row.preview}</span>
-                <span className="questions-list__meta">
-                  {row.question_count} {row.question_count === 1 ? 'question' : 'questions'} · <time dateTime={row.last_asked_at}>{questionDate.format(new Date(row.last_asked_at))}</time>
-                </span>
-                <Icon name="chevronRight" size={17} />
-              </button>
-              {expanded && (
-                <ArticleQuestions articleId={row.article_id} onOpen={(questionId, trigger) => {
-                  returnTo.current = { trigger, scrollTop: scrollRef.current?.scrollTop ?? 0 }
-                  onOpen(row.article_id, questionId)
-                }} />
-              )}
-            </div>
-          )
-        })}
+        {rows.map((row) => (
+          <button
+            key={row.article_id}
+            className="questions-list__row"
+            onClick={(event) => {
+              returnTo.current = { trigger: event.currentTarget, scrollTop: scrollRef.current?.scrollTop ?? 0 }
+              onOpen(row.article_id, row.latest_question_id)
+            }}
+          >
+            <span className="questions-list__title">{row.title}</span>
+            <span className="questions-list__preview">{row.preview}</span>
+            <span className="questions-list__meta">
+              {row.question_count} {row.question_count === 1 ? 'question' : 'questions'} · <time dateTime={row.last_asked_at}>{questionDate.format(new Date(row.last_asked_at))}</time>
+            </span>
+          </button>
+        ))}
         {history.hasNextPage && (
           <button className="load-more-btn" onClick={() => history.fetchNextPage()} disabled={history.isFetchingNextPage}>
             {history.isFetchingNextPage ? 'Loading…' : history.isFetchNextPageError ? 'Retry loading questions' : 'Load more'}
           </button>
         )}
       </div>
-    </div>
-  )
-}
-
-function ArticleQuestions({ articleId, onOpen }: {
-  articleId: number
-  onOpen: (questionId: number, trigger: HTMLButtonElement) => void
-}) {
-  const questions = useQuery({
-    queryKey: [...questionsQueryKey, 'article', articleId],
-    queryFn: () => api.articleQuestions(articleId),
-  })
-  if (questions.isPending) return <p className="questions-list__status" role="status">Loading conversation…</p>
-  if (questions.isError && !questions.data) {
-    return <p className="questions-list__status" role="status">
-      Couldn’t load this conversation. <button className="chat-panel__link" onClick={() => questions.refetch()}>Retry</button>
-    </p>
-  }
-  if (!questions.data?.length) return <p className="questions-list__status">No questions for this article.</p>
-  return (
-    <div className="questions-list__exchanges">
-      {questions.data.map((question) => (
-        <details className="questions-list__exchange" key={question.id}>
-          <summary>{question.question}</summary>
-          {question.answer_html
-            ? <div className="reader-body questions-list__answer" dangerouslySetInnerHTML={{ __html: question.answer_html }} />
-            : <p className="questions-list__status">No answer saved.</p>}
-          <button className="chat-panel__link" onClick={(e) => onOpen(question.id, e.currentTarget)}>Open in article</button>
-        </details>
-      ))}
     </div>
   )
 }
