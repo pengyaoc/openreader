@@ -108,6 +108,36 @@ def test_second_turn_resumes_with_question_only(env):
     assert _flag(call["cmd"], "--resume") == "s1"
 
 
+def test_streaming_follow_up_resumes_and_saves_the_complete_answer(env, monkeypatch):
+    from app import chat
+
+    conn, user, article_id, new_id = env
+    _turn(env, "Why?", FakeRunner())
+    progress = []
+    article_part = "<p>Inflation remains sticky.</p>"
+    complete = article_part + '<section class="beyond"><h4>Beyond the article</h4><p>More context.</p></section>'
+
+    def stream(cmd, stdin, timeout, cwd, sanitize, publish):
+        assert _flag(cmd, "--resume") == "s1"
+        assert _flag(cmd, "--output-format") == "stream-json"
+        assert "--include-partial-messages" in cmd
+        assert "--json-schema" not in cmd
+        assert "--no-session-persistence" not in cmd
+        assert stdin == "What else?" and cwd == "/data/claude-chat"
+        publish(sanitize(article_part))
+        assert len(store.get_chat_messages(conn, user, article_id)) == 2
+        return sanitize(complete)
+
+    monkeypatch.setattr(chat, "stream_html", stream)
+    saved = chat_turn(
+        conn, user, article_id, ARTICLE_HTML, "What else?", "/data/claude-chat", 123.0,
+        new_id=new_id, publish=progress.append,
+    )
+    assert progress == [article_part]
+    assert saved[1]["body"] == complete
+    assert store.get_chat_messages(conn, user, article_id)[-2:] == saved
+
+
 def test_resume_missing_reseeds_with_history(env):
     runner = FakeRunner(_ok("<p>First answer</p>"), _MISSING, _ok("<p>Second</p>"))
     _turn(env, "Why?", runner)

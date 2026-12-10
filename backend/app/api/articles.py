@@ -4,7 +4,9 @@ import logging
 import re
 import sqlite3
 import threading
+import time
 
+from collections import OrderedDict
 from collections.abc import Callable
 
 from starlette.requests import Request
@@ -13,8 +15,8 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 from app import store
 from app.api._common import AnonymousUserError, current_user_id, require_user_id
 from app.db import run_off_thread
-from app.ingest.hydrate import hydrate_article
-from app.ingest.textutil import plain_text_excerpt
+from app.ingest.hydrate import hydrate_article, needs_full_text
+from app.ingest.textutil import reading_text
 from app.chat import chat_turn
 from app.claude_cli import CLAUDE_SLOT, DEADLINE_S, ClaudeError
 from app.summarize import summarize_text, summarize_stream
@@ -67,16 +69,21 @@ async def list_articles(request: Request) -> JSONResponse:
     return JSONResponse(articles)
 
 
-def _refresh_hydration_fields(conn: sqlite3.Connection, article: dict, result: dict) -> None:
-    """Folds a hydrate_article result back into `article`. hydrate_article
-    may have just updated the full-text-derived feed subtitle as well as
-    hydration state, so those are re-read for DB truth."""
-    if result["content_html"]:
-        article["content_html"] = result["content_html"]
+def _refresh_hydration_fields(conn: sqlite3.Connection, article: dict) -> None:
+    """Read the persisted body and metadata together after hydration."""
     row = conn.execute(
-        "SELECT excerpt, hydrated_at, hydrate_failed_at FROM articles WHERE id = ?", (article["id"],)
+        "SELECT content_html, excerpt, hydrated_at, hydrate_failed_at FROM articles WHERE id = ?",
+        (article["id"],),
     ).fetchone()
-    article["excerpt"], article["hydrated_at"], article["hydrate_failed_at"] = row
+    if row is not None:
+        article["content_html"], article["excerpt"], article["hydrated_at"], article["hydrate_failed_at"] = row
+
+
+def _needs_article_hydration(article: dict) -> bool:
+    return (
+        article["origin"] == "feed" and article["hydrated_at"] is None
+        and article["hydrate_failed_at"] is None and needs_full_text(article["content_html"])
+    )
 
 
 def _load_article(conn: sqlite3.Connection, user_id: int | None, article_id: int, config) -> dict | None:
@@ -91,8 +98,7 @@ def _load_article(conn: sqlite3.Connection, user_id: int | None, article_id: int
     # hydrated (or already failed) — the usual case once refresh-time
     # hydration has run — so skip the worker thread and its fresh
     # connection rather than paying for a no-op.
-    settled = article["hydrated_at"] is not None or article["hydrate_failed_at"] is not None
-    if user_id is not None and article["origin"] == "feed" and not settled:
+    if user_id is not None and _needs_article_hydration(article):
         row = conn.execute(
             "SELECT key FROM sources WHERE id = ?", (article["source_id"],)
         ).fetchone()
@@ -101,13 +107,13 @@ def _load_article(conn: sqlite3.Connection, user_id: int | None, article_id: int
         fetch_full_text = (
             source_cfg.fetch_full_text if source_cfg else config.defaults.fetch_full_text
         )
-        result = hydrate_article(
+        hydrate_article(
             conn,
             article_id,
             fetch_full_text,
             content_selector=source_cfg.content_selector if source_cfg else None,
         )
-        _refresh_hydration_fields(conn, article, result)
+        _refresh_hydration_fields(conn, article)
     return article
 
 
@@ -128,7 +134,7 @@ async def get_article(request: Request) -> JSONResponse:
 
 
 def _run_summarize(conn: sqlite3.Connection, article_id: int, content_html: str) -> tuple[str, str]:
-    text = plain_text_excerpt(content_html, limit=None)
+    text = reading_text(content_html)
     with CLAUDE_SLOT.acquire(DEADLINE_S) as remaining:
         # One summary per article, ever: a click that waited in line behind
         # another click on the same article gets that summary instead of
@@ -142,7 +148,7 @@ def _run_summarize(conn: sqlite3.Connection, article_id: int, content_html: str)
         return summary_html, llm_summary_at
 
 
-class SummaryJob:
+class GenerationJob:
     def __init__(self) -> None:
         self.html = ""
         self.result: dict | None = None
@@ -153,7 +159,7 @@ class SummaryJob:
 
 def _run_summary_stream(conn: sqlite3.Connection, article_id: int, content_html: str,
                         publish: Callable[[str], None]) -> tuple[str, str]:
-    text = plain_text_excerpt(content_html, limit=None)
+    text = reading_text(content_html)
     with CLAUDE_SLOT.acquire(DEADLINE_S) as remaining:
         existing = store.get_summary(conn, article_id)
         if existing:
@@ -170,7 +176,7 @@ async def _summary_response(request: Request, article: dict) -> StreamingRespons
     article_id = article["id"]
     job = jobs.get(article_id)
     if job is None:
-        job = jobs[article_id] = SummaryJob()
+        job = jobs[article_id] = GenerationJob()
         loop = asyncio.get_running_loop()
 
         async def generate():
@@ -190,15 +196,21 @@ async def _summary_response(request: Request, article: dict) -> StreamingRespons
 
         job.task = asyncio.create_task(generate())
 
+    return _generation_response(job, "summary_html")
+
+
+def _generation_response(
+    job: GenerationJob, progress_key: str, cache_control: str = "no-cache, no-transform"
+) -> StreamingResponse:
     async def events():
         previous = None
         ticks = 0
         while True:
             if job.html != previous:
                 previous = job.html
-                yield "data: " + json.dumps({"type": "progress", "summary_html": job.html}) + "\n\n"
+                yield "data: " + json.dumps({"type": "progress", progress_key: job.html}) + "\n\n"
             if job.done:
-                payload = ({"type": "error", "error": job.error} if job.error else
+                payload = ({"type": "error", "error": job.error} if job.error is not None else
                            {"type": "done", **job.result})
                 yield "data: " + json.dumps(payload) + "\n\n"
                 return
@@ -208,7 +220,7 @@ async def _summary_response(request: Request, article: dict) -> StreamingRespons
             await asyncio.sleep(0.1)
 
     return StreamingResponse(events(), media_type="text/event-stream", headers={
-        "Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no",
+        "Cache-Control": cache_control, "X-Accel-Buffering": "no",
     })
 
 
@@ -232,9 +244,6 @@ async def summarize(request: Request) -> Response:
     if article is None:
         return JSONResponse({"error": "not found"}, status_code=404)
 
-    if "text/event-stream" in request.headers.get("accept", "") and not article["llm_summary_html"]:
-        return await _summary_response(request, article)
-
     if article["llm_summary_html"]:
         return JSONResponse(
             {
@@ -242,6 +251,13 @@ async def summarize(request: Request) -> Response:
                 "llm_summary_at": article["llm_summary_at"],
             }
         )
+
+    if _needs_article_hydration(article):
+        article = await run_off_thread(request.app.state.db_path, _load_article, user_id, article_id, config)
+        if article is None:
+            return JSONResponse({"error": "not found"}, status_code=404)
+    if "text/event-stream" in request.headers.get("accept", ""):
+        return await _summary_response(request, article)
 
     try:
         summary_html, llm_summary_at = await run_off_thread(
@@ -253,37 +269,74 @@ async def summarize(request: Request) -> Response:
     return JSONResponse({"summary_html": summary_html, "llm_summary_at": llm_summary_at})
 
 
+async def question_history(request: Request) -> JSONResponse:
+    try:
+        user_id = require_user_id(request)
+    except AnonymousUserError:
+        return JSONResponse({"error": "not authenticated"}, status_code=401)
+
+    db_path = request.app.state.db_path
+    article_id = request.path_params.get("article_id")
+    if article_id is not None:
+        if article_id > 2**63 - 1:
+            return JSONResponse({"error": "not found"}, status_code=404)
+        data = await run_off_thread(db_path, store.get_article_questions, user_id, article_id)
+    else:
+        try:
+            body = await request.json()
+        except ValueError:
+            return JSONResponse({"error": "invalid search request"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "invalid search request"}, status_code=400)
+        query = body.get("q")
+        query = query.strip() if isinstance(query, str) else ""
+        before = _parse_int(str(body.get("before")), 0, minimum=0, maximum=2**63 - 1)
+        limit = _parse_int(str(body.get("limit")), 40, minimum=1, maximum=100)
+        data = await run_off_thread(db_path, store.list_question_articles, user_id, query, before or None, limit)
+    return JSONResponse(data, headers={"Cache-Control": "private, no-store"})
+
+
 _MAX_QUESTION_CHARS = 2000
 
 
 class ChatInFlight:
     """Threads with a question being answered right now, keyed by (user,
     article), holding the question text. Lets the panel show "Thinking…"
-    after a dropped connection or a remount, and refuses a second send (or
-    a clear) of the same thread until the first finishes — otherwise a
+    after a dropped connection or a remount, and refuses a second send
+    in the same thread until the first finishes — otherwise a
     Retry while the first answer is still running would ask twice."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._questions: dict[tuple[int, int], str] = {}
+        self._questions: dict[tuple[int, int], tuple[str, GenerationJob | None]] = {}
+        self._failures: OrderedDict[tuple[int, int], tuple[float, dict]] = OrderedDict()
 
-    def start(self, user_id: int, article_id: int, question: str) -> bool:
+    def start(self, user_id: int, article_id: int, question: str, job: GenerationJob | None = None) -> bool:
         with self._lock:
             if (user_id, article_id) in self._questions:
                 return False
-            self._questions[(user_id, article_id)] = question
+            self._questions[(user_id, article_id)] = (question, job)
+            self._failures.pop((user_id, article_id), None)
             return True
 
-    def finish(self, user_id: int, article_id: int) -> None:
+    def finish(self, user_id: int, article_id: int, failure: dict | None = None) -> None:
         with self._lock:
             self._questions.pop((user_id, article_id), None)
+            if failure is not None:
+                # Reopened panels can recover a failed turn while the recent
+                # partial answer is still in memory. SQLite holds completed turns.
+                self._failures[(user_id, article_id)] = (time.monotonic() + 600, failure)
+                if len(self._failures) > 64:
+                    self._failures.popitem(last=False)
 
-    def pending(self, user_id: int, article_id: int) -> str | None:
+    def snapshot(self, user_id: int, article_id: int) -> tuple[str | None, str, dict | None]:
         with self._lock:
-            return self._questions.get((user_id, article_id))
-
-
-CHAT_IN_FLIGHT = ChatInFlight()
+            key = (user_id, article_id)
+            while self._failures and next(iter(self._failures.values()))[0] <= time.monotonic():
+                self._failures.popitem(last=False)
+            question, job = self._questions.get(key, (None, None))
+            failure = self._failures.get(key)
+            return question, job.html if job else "", failure[1] if failure else None
 
 
 def _claude_error_message(exc: ClaudeError) -> str:
@@ -294,40 +347,87 @@ def _claude_error_message(exc: ClaudeError) -> str:
 
 
 def _run_chat_turn(conn: sqlite3.Connection, user_id: int, article_id: int, content_html: str,
-                   question: str, cwd: str) -> list[dict]:
+                   question: str, cwd: str, publish: Callable[[str], None] | None = None) -> list[dict]:
     with CLAUDE_SLOT.acquire(DEADLINE_S) as remaining:
-        return chat_turn(conn, user_id, article_id, content_html, question, cwd=cwd, timeout=remaining)
+        args = (conn, user_id, article_id, content_html, question)
+        if publish is None:
+            return chat_turn(*args, cwd=cwd, timeout=remaining)
+        return chat_turn(*args, cwd=cwd, timeout=remaining, publish=publish)
+
+
+def _start_chat_task(
+    request: Request, job: GenerationJob, user_id: int, article: dict,
+    question: str, *, streaming: bool,
+) -> asyncio.Task:
+    loop = asyncio.get_running_loop()
+    article_id = article["id"]
+
+    def publish(html: str) -> None:
+        loop.call_soon_threadsafe(setattr, job, "html", html)
+
+    async def generate():
+        try:
+            loaded = article
+            if _needs_article_hydration(article):
+                loaded = await run_off_thread(
+                    request.app.state.db_path, _load_article, user_id, article_id, request.app.state.config,
+                )
+                if loaded is None:
+                    raise ClaudeError("This article is no longer available.")
+            messages = await run_off_thread(
+                request.app.state.db_path, _run_chat_turn, user_id, article_id, loaded["content_html"],
+                question, str(request.app.state.chat_cwd),
+                publish if streaming else None,
+            )
+            job.result = {"messages": messages}
+        except ClaudeError as exc:
+            job.error = _claude_error_message(exc)
+        except Exception:
+            logging.getLogger(__name__).exception("Chat generation failed")
+            job.error = "Couldn't answer this question. Try again."
+        finally:
+            job.done = True
+            failure = None if job.error is None else {
+                "question": question, "answer_html": job.html, "error": job.error,
+            }
+            request.app.state.chat_in_flight.finish(user_id, article_id, failure)
+
+    job.task = asyncio.create_task(generate())
+    return job.task
 
 
 async def chat(request: Request) -> Response:
     """Article chat (docs/superpowers/specs/2026-11-07-article-chat-design.md).
-    GET the thread, POST {"question"} to ask, DELETE to start over. One
-    thread per (user, article); same gating as summarize — signed in, and
-    the llm.enabled kill switch on."""
+    GET reads the signed-in user's thread and POST adds a turn when LLM
+    generation is enabled. Each user has one thread per article."""
     try:
         user_id = require_user_id(request)
     except AnonymousUserError:
         return JSONResponse({"error": "not authenticated"}, status_code=401)
-    if not request.app.state.config.llm.enabled:
+    reading = request.method in ("GET", "HEAD")
+    if not reading and not request.app.state.config.llm.enabled:
         return JSONResponse({"error": "LLM generation is disabled"}, status_code=404)
 
     db_path = request.app.state.db_path
+    in_flight = request.app.state.chat_in_flight
     article_id = int(request.path_params["article_id"])
     article = await run_off_thread(db_path, store.get_article, user_id, article_id)
     if article is None:
         return JSONResponse({"error": "not found"}, status_code=404)
 
-    if request.method == "GET":
+    if reading:
+        was_pending, _, _ = in_flight.snapshot(user_id, article_id)
         messages = await run_off_thread(db_path, store.get_chat_messages, user_id, article_id)
+        pending, progress, failure = in_flight.snapshot(user_id, article_id)
+        # A turn can finish between reading its old transcript and checking
+        # the worker. Re-read so polling receives the saved turn before it stops.
+        if was_pending is not None and pending is None and failure is None:
+            messages = await run_off_thread(db_path, store.get_chat_messages, user_id, article_id)
+            pending, progress, failure = in_flight.snapshot(user_id, article_id)
         return JSONResponse(
-            {"messages": messages, "pending": CHAT_IN_FLIGHT.pending(user_id, article_id)}
+            {"messages": messages, "pending": pending, "pending_html": progress, "failed": failure},
+            headers={"Cache-Control": "private, no-store"},
         )
-
-    if request.method == "DELETE":
-        if CHAT_IN_FLIGHT.pending(user_id, article_id) is not None:
-            return JSONResponse({"error": "still answering"}, status_code=409)
-        await run_off_thread(db_path, store.clear_chat, user_id, article_id)
-        return Response(status_code=204)
 
     try:
         body = await request.json()
@@ -340,18 +440,17 @@ async def chat(request: Request) -> Response:
             {"error": f"question must be 1-{_MAX_QUESTION_CHARS} characters"}, status_code=400
         )
 
-    if not CHAT_IN_FLIGHT.start(user_id, article_id, question):
+    streaming = "text/event-stream" in request.headers.get("accept", "")
+    job = GenerationJob()
+    if not in_flight.start(user_id, article_id, question, job):
         return JSONResponse({"error": "still answering"}, status_code=409)
-    try:
-        messages = await run_off_thread(
-            db_path, _run_chat_turn, user_id, article_id, article["content_html"], question,
-            str(request.app.state.chat_cwd),
-        )
-    except ClaudeError as exc:
-        return JSONResponse({"error": _claude_error_message(exc)}, status_code=503)
-    finally:
-        CHAT_IN_FLIGHT.finish(user_id, article_id)
-    return JSONResponse({"messages": messages})
+    task = _start_chat_task(request, job, user_id, article, question, streaming=streaming)
+    if streaming:
+        return _generation_response(job, "answer_html", cache_control="private, no-store, no-transform")
+    await asyncio.shield(task)
+    if job.error is not None:
+        return JSONResponse({"error": job.error}, status_code=503)
+    return JSONResponse(job.result)
 
 
 async def mark_all_read(request: Request) -> JSONResponse:

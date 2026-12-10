@@ -154,19 +154,27 @@ def hydrate_article(
     now = datetime.now(UTC).isoformat()
     extracted = fetch_and_extract(url, timeout, fetcher, content_selector)
 
-    if not extracted:
-        conn.execute(
-            "UPDATE articles SET hydrate_failed_at = ? WHERE id = ?", (now, article_id)
+    if extracted:
+        updated = conn.execute(
+            """UPDATE articles SET content_html = ?, excerpt = ?, hydrated_at = ?
+               WHERE id = ? AND hydrated_at IS NULL AND hydrate_failed_at IS NULL""",
+            (extracted, plain_text_excerpt(extracted, limit=EXCERPT_LIMIT), now, article_id),
         )
-        conn.commit()
-        return {"content_html": ""}
-
-    conn.execute(
-        "UPDATE articles SET content_html = ?, excerpt = ?, hydrated_at = ? WHERE id = ?",
-        (extracted, plain_text_excerpt(extracted, limit=EXCERPT_LIMIT), now, article_id),
-    )
+    else:
+        updated = conn.execute(
+            """UPDATE articles SET hydrate_failed_at = ?
+               WHERE id = ? AND hydrated_at IS NULL AND hydrate_failed_at IS NULL""",
+            (now, article_id),
+        )
     conn.commit()
-    return {"content_html": extracted}
+    if updated.rowcount:
+        return {"content_html": extracted}
+
+    # Batch hydration or another open settled the row while we fetched.
+    winner = conn.execute(
+        "SELECT content_html FROM articles WHERE id = ? AND hydrated_at IS NOT NULL", (article_id,)
+    ).fetchone()
+    return {"content_html": (winner[0] or "") if winner else ""}
 
 
 def hydrate_pending(

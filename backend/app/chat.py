@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import time
 import uuid
 from collections.abc import Callable
 
@@ -25,25 +26,28 @@ import nh3
 from app import store
 from app.claude_cli import (
     BASE_FLAGS,
+    STREAM_FLAGS,
     ClaudeError,
     Runner,
     SessionMissingError,
     default_runner,
     run_structured,
+    stream_html,
 )
-from app.ingest.textutil import plain_text_excerpt
+from app.ingest.textutil import reading_text
 
 CHAT_SYSTEM_PROMPT = """You are answering questions about one article for a personal RSS reader.
 The article text is given in the first message. Answer from the article
-first. When a question needs information the article doesn't contain, you
-may answer from general knowledge, but put that part in a separate
-paragraph starting with <p class="beyond"><b>Beyond the article:</b> so
-the reader can see it isn't from the text. If general knowledge contradicts
-the article, say so explicitly. Never invent quotes or figures and attribute
-them to the article. Keep answers short and conversational — a few
-sentences or a short list — unless the question asks for depth. Output HTML
-using only: p, br, b, strong, i, em, ul, ol, li, blockquote. Output must
-match the provided JSON schema."""
+first. For material drawn from general knowledge, finish the article-based
+part, then write one separate section starting with
+<section class="beyond"><h4>Beyond the article</h4>. Put the outside context
+in paragraphs or lists inside that section and close it with </section>.
+If only outside context can answer the question, start with that section.
+Use the section only for material the article doesn't contain. If general
+knowledge contradicts the article, say so explicitly. Never invent quotes
+or figures and attribute them to the article. Keep answers short and
+conversational unless the question asks for depth. Write HTML using only:
+p, br, b, strong, i, em, ul, ol, li, blockquote, section and h4."""
 
 CHAT_JSON_SCHEMA = {
     "type": "object",
@@ -51,10 +55,18 @@ CHAT_JSON_SCHEMA = {
     "required": ["answer_html"],
 }
 
-_CHAT_TAGS = {"p", "br", "b", "strong", "i", "em", "ul", "ol", "li", "blockquote"}
+_CHAT_TAGS = {"p", "br", "b", "strong", "i", "em", "ul", "ol", "li", "blockquote", "section", "h4"}
 
 
-def build_chat_command(session_id: str, resume: bool, model: str = "sonnet") -> list[str]:
+def build_chat_command(
+    session_id: str, resume: bool, model: str = "sonnet", *, streaming: bool = False
+) -> list[str]:
+    if streaming:
+        format_instruction = "Output only HTML. Complete each paragraph or list item before starting the next."
+        flags = STREAM_FLAGS
+    else:
+        format_instruction = "Output must match the provided JSON schema."
+        flags = [*BASE_FLAGS, "--json-schema", json.dumps(CHAT_JSON_SCHEMA)]
     return [
         "claude",
         "-p",
@@ -63,10 +75,8 @@ def build_chat_command(session_id: str, resume: bool, model: str = "sonnet") -> 
         "--model",
         model,
         "--system-prompt",
-        CHAT_SYSTEM_PROMPT,
-        *BASE_FLAGS,
-        "--json-schema",
-        json.dumps(CHAT_JSON_SCHEMA),
+        f"{CHAT_SYSTEM_PROMPT}\n{format_instruction}",
+        *flags,
     ]
 
 
@@ -84,15 +94,16 @@ def build_reseed_prompt(article_text: str, history: list[dict], question: str) -
         if message["role"] == "user":
             lines.append(f"User: {message['body']}")
         else:
-            lines.append(f"Assistant: {plain_text_excerpt(message['body'], limit=None)}")
+            lines.append(f"Assistant: {reading_text(message['body'])}")
     transcript = "\n".join(lines)
     return f"{_article_block(article_text)}\n\nEarlier conversation:\n{transcript}\n\nNew question: {question}"
 
 
 def sanitize_chat_html(html: str) -> str:
-    """Narrower than textutil.sanitize_html: no links or images, and the one
-    class the frontend styles (`beyond` on <p>) survives."""
-    return nh3.clean(html or "", tags=_CHAT_TAGS, attributes={}, allowed_classes={"p": {"beyond"}})
+    """Keep article context markup and the older paragraph treatment."""
+    return nh3.clean(
+        html or "", tags=_CHAT_TAGS, attributes={}, allowed_classes={"p": {"beyond"}, "section": {"beyond"}},
+    )
 
 
 def chat_turn(
@@ -105,15 +116,23 @@ def chat_turn(
     timeout: float,
     runner: Runner = default_runner,
     new_id: Callable[[], str] = lambda: str(uuid.uuid4()),
+    *,
+    publish: Callable[[str], None] | None = None,
 ) -> list[dict]:
     """Asks one question and returns the two saved messages (user,
     assistant). Raises ClaudeError on failure; nothing is saved then."""
     session = store.get_chat_session(conn, user_id, article_id)
     history = store.get_chat_messages(conn, user_id, article_id)
-    article_text = plain_text_excerpt(content_html, limit=None)
+    article_text = reading_text(content_html)
+    deadline = time.monotonic() + timeout
 
     def ask(session_id: str, resume: bool, stdin_text: str) -> str:
-        cmd = build_chat_command(session_id, resume=resume)
+        cmd = build_chat_command(session_id, resume=resume, streaming=publish is not None)
+        if publish is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ClaudeError(f"claude timed out after {timeout:.0f}s")
+            return stream_html(cmd, stdin_text, remaining, cwd, sanitize_chat_html, publish)
         return run_structured(cmd, stdin_text, timeout, cwd, runner, key="answer_html")
 
     def start_new(prompt: str) -> tuple[str, str]:
@@ -127,6 +146,8 @@ def chat_turn(
             session_id = session["session_id"]
             answer = ask(session_id, True, question)
         except SessionMissingError:
+            if publish is not None:
+                publish("")
             session_id, answer = start_new(build_reseed_prompt(article_text, history, question))
         except ClaudeError:
             store.mark_chat_needs_reseed(conn, user_id, article_id)

@@ -1210,7 +1210,7 @@ def test_summarize_goes_through_the_claude_slot(monkeypatch, tmp_path):
 
 def _fake_chat_turn(calls=None, answer="<p>Because.</p>"):
     """Stands in for app.chat.chat_turn: records kwargs, saves through the
-    real store so GET/DELETE see real rows."""
+    real store so GET reads real rows."""
     from app import store
 
     def fake(conn, user_id, article_id, content_html, question, cwd, timeout, **kwargs):
@@ -1221,11 +1221,18 @@ def _fake_chat_turn(calls=None, answer="<p>Because.</p>"):
     return fake
 
 
-def test_chat_404_when_llm_disabled(client):
+def test_chat_is_read_only_when_llm_disabled(client):
+    from app import store
+
     article_id = client.get("/api/articles").json()[0]["id"]
-    assert client.get(f"/api/articles/{article_id}/chat").status_code == 404
-    assert client.post(f"/api/articles/{article_id}/chat", json={"question": "Q"}).status_code == 404
-    assert client.delete(f"/api/articles/{article_id}/chat").status_code == 404
+    conn = client.app.state.get_conn()
+    try:
+        saved = store.save_chat_turn(conn, 1, article_id, "s1", "Original question", "<p>Original answer</p>")
+    finally:
+        conn.close()
+    path = f"/api/articles/{article_id}/chat"
+    assert client.get(path).json()["messages"] == saved
+    assert client.post(path, json={"question": "Q"}).status_code == 404
 
 
 def test_chat_401_when_anonymous(anon_client):
@@ -1233,7 +1240,8 @@ def test_chat_401_when_anonymous(anon_client):
     article_id = client.get("/api/articles").json()[0]["id"]
     assert client.get(f"/api/articles/{article_id}/chat").status_code == 401
     assert client.post(f"/api/articles/{article_id}/chat", json={"question": "Q"}).status_code == 401
-    assert client.delete(f"/api/articles/{article_id}/chat").status_code == 401
+    assert client.post("/api/questions", json={}).status_code == 401
+    assert client.get(f"/api/questions/{article_id}").status_code == 401
 
 
 def test_chat_404_for_unknown_article(monkeypatch, tmp_path):
@@ -1304,16 +1312,28 @@ def test_chat_post_usage_limit_message(monkeypatch, tmp_path):
     assert resp.json()["error"] == "Claude usage limit reached — try later"
 
 
-def test_chat_delete_clears(monkeypatch, tmp_path):
+def test_article_keeps_one_chat_and_shows_both_questions_in_history(monkeypatch, tmp_path):
     from app.api import articles
 
     monkeypatch.setattr(articles, "chat_turn", _fake_chat_turn())
     test_client = _client_with_llm_enabled(tmp_path)
     article_id = test_client.get("/api/articles").json()[0]["id"]
-    test_client.post(f"/api/articles/{article_id}/chat", json={"question": "Q"})
+    path = f"/api/articles/{article_id}/chat"
+    first = test_client.post(path, json={"question": "Original question"}).json()["messages"]
+    second = test_client.post(path, json={"question": "Follow-up"}).json()["messages"]
 
-    assert test_client.delete(f"/api/articles/{article_id}/chat").status_code == 204
-    assert test_client.get(f"/api/articles/{article_id}/chat").json()["messages"] == []
+    assert test_client.delete(path).status_code == 405
+    transcript = test_client.get(path)
+    assert transcript.headers["Cache-Control"] == "private, no-store"
+    assert transcript.json()["messages"] == first + second
+    listing = test_client.post("/api/questions", json={"q": "original", "limit": 1})
+    assert not listing.request.url.query
+    assert listing.headers["Cache-Control"] == "private, no-store"
+    row, = listing.json()
+    assert (row["article_id"], row["question_count"], row["preview"]) == (article_id, 2, "Original question")
+    questions = test_client.get(f"/api/questions/{article_id}").json()
+    assert [q["id"] for q in questions] == [first[0]["id"], second[0]["id"]]
+    assert [q["answer_html"] for q in questions] == ["<p>Because.</p>"] * 2
 
 
 def test_chat_is_per_user(monkeypatch, two_account_clients):
@@ -1327,8 +1347,10 @@ def test_chat_is_per_user(monkeypatch, two_account_clients):
 
     alice.post(f"/api/articles/{article_id}/chat", json={"question": "Alice asks"})
     assert bob.get(f"/api/articles/{article_id}/chat").json()["messages"] == []
-    assert bob.delete(f"/api/articles/{article_id}/chat").status_code == 204
     assert len(alice.get(f"/api/articles/{article_id}/chat").json()["messages"]) == 2
+    assert len(alice.get(f"/api/questions/{article_id}").json()) == 1
+    assert bob.post("/api/questions", json={}).json() == []
+    assert bob.get(f"/api/questions/{article_id}").json() == []
 
 
 def test_chat_post_passes_cwd_and_deadline(monkeypatch, tmp_path):
@@ -1351,36 +1373,27 @@ def _in_flight_client(monkeypatch, tmp_path):
     monkeypatch.setattr(articles, "chat_turn", lambda *a, **k: pytest.fail("claude ran"))
     test_client = _client_with_llm_enabled(tmp_path)
     article_id = test_client.get("/api/articles").json()[0]["id"]
-    return articles, test_client, article_id
+    return test_client.app.state.chat_in_flight, test_client, article_id
 
 
 def test_chat_post_409_while_same_thread_in_flight(monkeypatch, tmp_path):
-    articles, test_client, article_id = _in_flight_client(monkeypatch, tmp_path)
-    articles.CHAT_IN_FLIGHT.start(1, article_id, "First?")
+    in_flight, test_client, article_id = _in_flight_client(monkeypatch, tmp_path)
+    in_flight.start(1, article_id, "First?")
     try:
         resp = test_client.post(f"/api/articles/{article_id}/chat", json={"question": "Again?"})
         assert resp.status_code == 409
     finally:
-        articles.CHAT_IN_FLIGHT.finish(1, article_id)
+        in_flight.finish(1, article_id)
 
 
 def test_chat_get_reports_pending_question(monkeypatch, tmp_path):
-    articles, test_client, article_id = _in_flight_client(monkeypatch, tmp_path)
+    in_flight, test_client, article_id = _in_flight_client(monkeypatch, tmp_path)
     assert test_client.get(f"/api/articles/{article_id}/chat").json()["pending"] is None
-    articles.CHAT_IN_FLIGHT.start(1, article_id, "First?")
+    in_flight.start(1, article_id, "First?")
     try:
         assert test_client.get(f"/api/articles/{article_id}/chat").json()["pending"] == "First?"
     finally:
-        articles.CHAT_IN_FLIGHT.finish(1, article_id)
-
-
-def test_chat_delete_409_while_pending(monkeypatch, tmp_path):
-    articles, test_client, article_id = _in_flight_client(monkeypatch, tmp_path)
-    articles.CHAT_IN_FLIGHT.start(1, article_id, "First?")
-    try:
-        assert test_client.delete(f"/api/articles/{article_id}/chat").status_code == 409
-    finally:
-        articles.CHAT_IN_FLIGHT.finish(1, article_id)
+        in_flight.finish(1, article_id)
 
 
 def test_chat_in_flight_cleared_after_success_and_failure(monkeypatch, tmp_path):
@@ -1431,6 +1444,107 @@ def test_summarize_waiting_click_reuses_the_summary_just_made(monkeypatch, tmp_p
 def _summary_events(response):
     import json
     return [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+
+
+def test_chat_stream_returns_partial_and_persists_final_turn(monkeypatch, tmp_path):
+    from app import store
+    from app.api import articles
+
+    def stream(conn, user_id, article_id, text, question, *, publish, **kwargs):
+        publish("<p>First point</p>")
+        return store.save_chat_turn(conn, user_id, article_id, "s1", question, "<p>Complete answer</p>")
+
+    monkeypatch.setattr(articles, "chat_turn", stream)
+    client = _client_with_llm_enabled(tmp_path)
+    article_id = client.get("/api/articles").json()[0]["id"]
+    path = f"/api/articles/{article_id}/chat"
+    response = client.post(path, json={"question": "Q"}, headers={"Accept": "text/event-stream"})
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert response.headers["cache-control"] == "private, no-store, no-transform"
+    events = _summary_events(response)
+    assert {"type": "progress", "answer_html": "<p>First point</p>"} in events
+    assert events[-1]["type"] == "done"
+    thread = client.get(path).json()
+    assert thread["pending"] is None
+    assert thread["messages"] == events[-1]["messages"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fails", [False, True])
+async def test_chat_stream_keeps_answering_after_disconnect(monkeypatch, tmp_path, fails):
+    import asyncio
+    import threading
+    from types import SimpleNamespace
+    from app import store
+    from app.api import articles
+
+    release = threading.Event()
+    snapshot = "<p>First point</p>"
+
+    def stream(conn, user_id, article_id, text, question, *, publish, **kwargs):
+        publish(snapshot)
+        assert release.wait(5)
+        if fails:
+            raise articles.ClaudeError("Turn failed.")
+        return store.save_chat_turn(conn, user_id, article_id, "s1", question, "<p>Complete answer</p>")
+
+    monkeypatch.setattr(articles, "chat_turn", stream)
+    client = _client_with_llm_enabled(tmp_path)
+    article_id = client.get("/api/articles").json()[0]["id"]
+    article = client.get(f"/api/articles/{article_id}").json()
+    job = articles.GenerationJob()
+    in_flight = client.app.state.chat_in_flight
+    assert in_flight.start(1, article_id, "Q", job)
+    articles._start_chat_task(SimpleNamespace(app=client.app), job, 1, article, "Q", streaming=True)
+    response = articles._generation_response(job, "answer_html")
+    try:
+        while snapshot not in await asyncio.wait_for(response.body_iterator.__anext__(), 5):
+            pass
+        await response.body_iterator.aclose()
+        assert in_flight.snapshot(1, article_id) == ("Q", snapshot, None)
+        assert in_flight.snapshot(2, article_id) == (None, "", None)
+        assert not in_flight.start(1, article_id, "Q")
+    finally:
+        release.set()
+        await asyncio.wait_for(job.task, 5)
+    thread = client.get(f"/api/articles/{article_id}/chat").json()
+    if fails:
+        assert thread["messages"] == []
+        assert thread["failed"] == {"question": "Q", "answer_html": snapshot, "error": "Turn failed."}
+        assert in_flight.snapshot(2, article_id) == (None, "", None)
+        assert in_flight.start(1, article_id, "Q")
+        assert in_flight.snapshot(1, article_id) == ("Q", "", None)
+        in_flight.finish(1, article_id)
+    else:
+        assert thread["failed"] is None
+        assert [m["body"] for m in thread["messages"]] == ["Q", "<p>Complete answer</p>"]
+
+
+@pytest.mark.parametrize("endpoint", ["chat", "summarize"])
+def test_generation_uses_the_hydrated_body_on_cold_open(monkeypatch, tmp_path, endpoint):
+    from app import store
+    from app.api import articles
+    client = _client_with_llm_enabled(tmp_path)
+    article_id = client.get("/api/articles").json()[0]["id"]
+    full_html = "<h2>Full heading</h2><p>Full body.</p>"
+
+    def hydrate(conn, article_id, fetch_full_text, **kwargs):
+        conn.execute("UPDATE articles SET content_html = ? WHERE id = ?", (full_html, article_id))
+        conn.commit()
+        return {"content_html": full_html}
+
+    def chat(conn, user_id, article_id, content_html, question, **kwargs):
+        assert content_html == full_html
+        return store.save_chat_turn(conn, user_id, article_id, "s1", question, "<p>Answer</p>")
+
+    def summarize(text, word_count, **kwargs):
+        assert text == "Full heading\nFull body."
+        return "<p>Summary.</p>"
+
+    monkeypatch.setattr(articles, "hydrate_article", hydrate)
+    monkeypatch.setattr(articles, "chat_turn", chat)
+    monkeypatch.setattr(articles, "summarize_text", summarize)
+    assert client.post(f"/api/articles/{article_id}/{endpoint}", json={"question": "Q"}).status_code == 200
 
 
 def test_summary_stream_generates_persists_and_reuses_cache(monkeypatch, tmp_path):

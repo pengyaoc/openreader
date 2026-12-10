@@ -203,12 +203,24 @@ def test_mark_needs_reseed_then_save_clears_it(db):
     assert store.get_chat_session(conn, alice, ids[0]) == {"session_id": "s2", "needs_reseed": False}
 
 
-def test_clear_chat_removes_both(db):
-    conn, alice, _bob, _sid, ids = db
-    store.save_chat_turn(conn, alice, ids[0], "s1", "Q", "<p>A</p>")
-    store.clear_chat(conn, alice, ids[0])
-    assert store.get_chat_messages(conn, alice, ids[0]) == []
-    assert store.get_chat_session(conn, alice, ids[0]) is None
+def test_question_articles_search_groups_and_pages_only_the_owners_questions(db):
+    conn, alice, bob, _sid, (first, second, third) = db
+    store.save_chat_turn(conn, alice, first, "s1", "About Straße?", "<p>Answer</p>")
+    store.save_chat_turn(conn, alice, second, "s2", "Second question", "<p>Straße</p>")
+    store.save_chat_turn(conn, alice, first, "s1", "Most recent question", "<p>Answer</p>")
+    store.save_chat_turn(conn, bob, third, "s4", "Private question", "<p>Answer</p>")
+
+    page = store.list_question_articles(conn, alice, "", None, 1)
+    assert [(row["article_id"], row["question_count"], row["preview"]) for row in page] == [
+        (first, 2, "Most recent question"),
+    ]
+    next_page = store.list_question_articles(conn, alice, "", page[0]["latest_question_id"], 1)
+    assert [row["article_id"] for row in next_page] == [second]
+    matches = store.list_question_articles(conn, alice, "STRASSE", None, 10)
+    assert [(row["article_id"], row["preview"]) for row in matches] == [(first, "About Straße?")]
+    title_matches = store.list_question_articles(conn, alice, "post 2", None, 10)
+    assert [row["article_id"] for row in title_matches] == [second]
+    assert store.get_article_questions(conn, alice, third) == []
 
 
 def test_chat_rows_cascade_on_article_delete(db):
@@ -225,5 +237,3 @@ def test_chat_scoped_per_user(db):
     store.save_chat_turn(conn, alice, ids[0], "s1", "Q", "<p>A</p>")
     assert store.get_chat_messages(conn, bob, ids[0]) == []
     assert store.get_chat_session(conn, bob, ids[0]) is None
-    store.clear_chat(conn, bob, ids[0])
-    assert len(store.get_chat_messages(conn, alice, ids[0])) == 2

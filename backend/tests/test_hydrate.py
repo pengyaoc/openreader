@@ -3,6 +3,8 @@ happens once, on demand, with a summary fallback on any failure.
 """
 from pathlib import Path
 
+import pytest
+
 from app.db import connect, init_schema
 from app.ingest.hydrate import hydrate_article, hydrate_pending
 
@@ -21,6 +23,34 @@ def seed_article(conn, *, content_html="", url="https://example.com/post"):
     )
     conn.commit()
     return conn.execute("SELECT id FROM articles").fetchone()[0]
+
+
+@pytest.mark.parametrize("fetch_fails", [True, False])
+def test_foreground_hydration_preserves_the_body_saved_by_another_fetch(tmp_path, fetch_fails):
+    db = tmp_path / "reader.db"
+    conn = connect(db)
+    init_schema(conn)
+    article_id = seed_article(conn, content_html="<p>Teaser</p>")
+    saved_body = "<p>Full body saved by the other fetch.</p>"
+
+    def fetcher(_url, _timeout):
+        other = connect(db)
+        try:
+            with other:
+                other.execute(
+                    "UPDATE articles SET content_html = ?, hydrated_at = 'winner' WHERE id = ?",
+                    (saved_body, article_id),
+                )
+        finally:
+            other.close()
+        if fetch_fails:
+            raise OSError("The slower fetch failed")
+        return (FIXTURES / "article_page.html").read_text()
+
+    assert hydrate_article(conn, article_id, fetch_full_text=True, fetcher=fetcher) == {"content_html": saved_body}
+    assert conn.execute(
+        "SELECT content_html, hydrated_at, hydrate_failed_at FROM articles WHERE id = ?", (article_id,)
+    ).fetchone() == (saved_body, "winner", None)
 
 
 def test_hydrate_fetches_and_stores_content_when_truncated(tmp_path):

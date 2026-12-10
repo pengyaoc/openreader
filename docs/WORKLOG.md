@@ -3703,3 +3703,25 @@ length of its paragraphs, so those blocks boosted the outer wrapper's score.
   toolbar button closes the panel. The desktop header appears when there is
   a conversation to reset, and phones keep the Done button. Verified with
   local fixtures at 1280px and 390px.
+
+## 2026-12-10 — My questions and one conversation per article
+
+- Added a private sidebar view with one row per article, ordered by the last
+  question asked. Search matches article titles and saved questions. Expand
+  a row to read past exchanges or jump to one in the article's chat.
+- Removed the reset button and endpoint. Each article has one ongoing
+  conversation per reader. The desktop chat starts with the conversation
+  and phones retain Done and the Summary and Chat tabs.
+- Chat streams sanitized paragraphs and list items as they finish, using the
+  same Claude session for follow-ups. Reopening the panel retrieves the
+  latest partial answer while the server finishes the turn. SQLite stores
+  the completed question and answer together.
+- Outside context uses a Beyond the article label and a violet rule along
+  its left edge. The rule grows with streamed paragraphs. Existing answers
+  use the same treatment, and questions remain in right-aligned bubbles.
+- The generation prompt keeps headings, captions, and each list item once
+  in article order. Generation uses the configured hydration path on cold
+  opens. Cached summaries remain available.
+- A reopened chat can recover recent failed turns and retry them. My
+  questions keeps search text in the request body, and links restore the
+  selected exchange on reload.

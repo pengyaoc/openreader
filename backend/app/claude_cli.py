@@ -21,7 +21,10 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import signal
 import subprocess
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -53,11 +56,13 @@ BASE_FLAGS: list[str] = [
     "--output-format",
     "json",
 ]
+STREAM_FLAGS = [*BASE_FLAGS[:-1], "stream-json", "--verbose", "--include-partial-messages"]
 
 DEADLINE_S = 300.0
 
 # Verified against CLI 2.1.303: exit 1, this text on stderr.
 _SESSION_MISSING_MARKER = "No conversation found with session ID"
+_HTML_BLOCK_END = re.compile(r"</(?:p|li|blockquote|h4)\s*>", re.I)
 
 
 def default_runner(
@@ -97,6 +102,107 @@ def run_structured(
     if not isinstance(structured, dict) or not isinstance(structured.get(key), str):
         raise ClaudeError(f"claude output missing structured_output.{key}")
     return structured[key]
+
+
+def stream_html(
+    cmd: list[str], stdin_text: str, timeout: float, cwd: str | None,
+    sanitize: Callable[[str], str], publish: Callable[[str], None],
+) -> str:
+    """Stream sanitized snapshots at completed HTML blocks and return the final HTML."""
+    env = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}
+    raw = published = ""
+    block_end = 0
+    result = None
+    expired = threading.Event()
+    with (
+        tempfile.TemporaryFile(mode="w+", encoding="utf-8") as source,
+        tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as errors,
+    ):
+        try:
+            source.write(stdin_text)
+            source.seek(0)
+            proc = subprocess.Popen(cmd, stdin=source, stdout=subprocess.PIPE, stderr=errors,
+                                    encoding="utf-8", env=env, cwd=cwd, start_new_session=True)
+        except (UnicodeError, OSError) as exc:
+            raise ClaudeError(f"could not start claude: {exc}") from exc
+        with proc:
+            def kill():
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+
+            def expire():
+                expired.set()
+                kill()
+
+            timer = threading.Timer(timeout, expire)
+            timer.start()
+            try:
+                for line in proc.stdout:
+                    try:
+                        event = json.loads(line)
+                    except json.JSONDecodeError as exc:
+                        raise ClaudeError("Invalid Claude stream") from exc
+                    if not isinstance(event, dict):
+                        raise ClaudeError("Invalid Claude stream")
+                    if event.get("type") == "result":
+                        result = event
+                    if event.get("type") != "stream_event":
+                        continue
+                    message = event.get("event")
+                    delta = message.get("delta") if isinstance(message, dict) else None
+                    if not isinstance(delta, dict):
+                        continue
+                    if delta.get("type") != "text_delta":
+                        continue
+                    chunk = delta.get("text")
+                    if not isinstance(chunk, str):
+                        raise ClaudeError("Invalid Claude text delta")
+                    raw += chunk
+                    if len(raw) > 1_000_000:
+                        raise ClaudeError("Claude exceeded the output limit")
+                    if ends := list(_HTML_BLOCK_END.finditer(raw, block_end)):
+                        block_end = ends[-1].end()
+                        safe = sanitize(raw[:block_end])
+                        if safe and safe != published:
+                            published = safe
+                            publish(safe)
+                proc.wait()
+                timer.cancel()
+                if expired.is_set():
+                    raise ClaudeError(f"claude timed out after {timeout:.0f}s")
+                output = result.get("result") if result else None
+                if proc.returncode or (result and result.get("is_error")):
+                    errors.seek(0)
+                    stderr = errors.read(500)
+                    detail = output if isinstance(output, str) else ""
+                    tail = stderr
+                    while True:
+                        if _SESSION_MISSING_MARKER in tail or _SESSION_MISSING_MARKER in detail:
+                            raise SessionMissingError(_SESSION_MISSING_MARKER)
+                        chunk = errors.read(4096)
+                        if not chunk:
+                            break
+                        tail = tail[-len(_SESSION_MISSING_MARKER):] + chunk
+                    if proc.returncode:
+                        raise ClaudeError(f"claude exited {proc.returncode}: {stderr or detail[:500]}")
+                    raise ClaudeError(f"claude reported an error: {detail[:500]}" if detail else "Generation failed")
+                if not result or (output is not None and not isinstance(output, str)):
+                    raise ClaudeError("Invalid Claude stream result")
+                final = sanitize(output or raw)
+                if not re.sub(r"<[^>]*>", "", final).strip():
+                    raise ClaudeError("Claude returned an empty answer")
+                return final
+            except (UnicodeError, OSError) as exc:
+                if expired.is_set():
+                    raise ClaudeError(f"claude timed out after {timeout:.0f}s") from exc
+                raise ClaudeError(f"could not read Claude stream: {exc}") from exc
+            finally:
+                timer.cancel()
+                if proc.poll() is None:
+                    kill()
+                    proc.wait()
 
 
 class ClaudeSlot:

@@ -19,7 +19,7 @@ import {
 } from './api'
 import type { ViewSelection } from './types'
 import { Sidebar } from './components/Sidebar'
-import { ArticleList } from './components/ArticleList'
+import { ArticleList, QuestionsList } from './components/ArticleList'
 import { ArticleReader } from './components/ArticleReader'
 import { SettingsDrawer } from './components/SettingsDrawer'
 import { Icon } from './components/Icon'
@@ -142,6 +142,7 @@ function adjustSourceUnread(qc: QueryClient, sourceId: number, delta: number) {
 // it round-trips as an id and gets its title filled in by an effect below.
 function selectionToQueryValue(selection: ViewSelection): string {
   if (selection.kind === 'saved') return `view:${selection.view}`
+  if (selection.kind === 'questions') return 'view:questions'
   if (selection.kind === 'source') return `source:${selection.sourceId}`
   return `folder:${encodeURIComponent(selection.folder)}`
 }
@@ -155,6 +156,7 @@ function parseSelectionFromQuery(value: string | null): ViewSelection | null {
   if (kind === 'view' && (raw === 'all' || raw === 'unread' || raw === 'starred')) {
     return { kind: 'saved', view: raw }
   }
+  if (kind === 'view' && raw === 'questions') return { kind: 'questions' }
   if (kind === 'source') {
     const sourceId = Number(raw)
     if (!Number.isNaN(sourceId)) return { kind: 'source', sourceId, title: '' }
@@ -177,14 +179,24 @@ function parseSelectionFromQuery(value: string | null): ViewSelection | null {
 // skips the URL path's title-backfill-after-sources-load step entirely.
 const STORAGE_KEY = 'reader-view-state'
 
-function readStoredViewState(): { selection: ViewSelection | null; articleId: number | null } {
+function positiveId(value: unknown): number | null {
+  const id = typeof value === 'string' ? Number(value) : value
+  return typeof id === 'number' && Number.isSafeInteger(id) && id > 0 ? id : null
+}
+
+function readStoredViewState(): { selection: ViewSelection | null; articleId: number | null; questionId: number | null } {
+  const empty = { selection: null, articleId: null, questionId: null }
   try {
     const raw = sessionStorage.getItem(STORAGE_KEY)
-    if (!raw) return { selection: null, articleId: null }
+    if (!raw) return empty
     const parsed = JSON.parse(raw)
-    return { selection: parsed.selection ?? null, articleId: parsed.articleId ?? null }
+    return {
+      selection: parsed.selection ?? null,
+      articleId: positiveId(parsed.articleId),
+      questionId: positiveId(parsed.questionId),
+    }
   } catch {
-    return { selection: null, articleId: null }
+    return empty
   }
 }
 
@@ -194,10 +206,17 @@ export default function App() {
     const fromUrl = parseSelectionFromQuery(new URLSearchParams(window.location.search).get('sel'))
     return fromUrl ?? readStoredViewState().selection ?? { kind: 'saved', view: 'unread' }
   })
+  const questionsView = selection.kind === 'questions'
   const [openArticleId, setOpenArticleId] = useState<number | null>(() => {
     const fromUrl = new URLSearchParams(window.location.search).get('article')
-    if (fromUrl) return Number(fromUrl)
-    return readStoredViewState().articleId
+    return fromUrl === null ? readStoredViewState().articleId : positiveId(fromUrl)
+  })
+  const [openedQuestionId, setOpenedQuestionId] = useState<number | null>(() => {
+    if (openArticleId === null) return null
+    const params = new URLSearchParams(window.location.search)
+    if (params.has('article')) return positiveId(params.get('question'))
+    const saved = readStoredViewState()
+    return saved.articleId === openArticleId ? saved.questionId : null
   })
   const [cursorId, setCursorId] = useState<number | null>(null)
   // null = closed. 'list' | 'add' pick which pane the Settings drawer opens
@@ -282,19 +301,23 @@ export default function App() {
   useEffect(() => {
     const params = new URLSearchParams()
     params.set('sel', selectionToQueryValue(selection))
-    if (openArticleId !== null) params.set('article', String(openArticleId))
+    if (openArticleId !== null) {
+      params.set('article', String(openArticleId))
+      if (openedQuestionId !== null) params.set('question', String(openedQuestionId))
+    }
     const qs = params.toString()
     window.history.replaceState(null, '', qs ? `${window.location.pathname}?${qs}` : window.location.pathname)
     try {
-      sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ selection, articleId: openArticleId }))
+      sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ selection, articleId: openArticleId, questionId: openedQuestionId }))
     } catch {
       /* storage unavailable (private browsing etc) — URL sync above still covers normal reloads */
     }
-  }, [selection, openArticleId])
+  }, [selection, openArticleId, openedQuestionId])
 
   const listParams = useMemo(() => {
     if (selection.kind === 'saved') return { view: selection.view }
     if (selection.kind === 'source') return { view: 'all', source_id: selection.sourceId }
+    if (selection.kind === 'questions') return { view: 'all' }
     return { view: 'all', folder: selection.folder }
   }, [selection])
 
@@ -302,6 +325,7 @@ export default function App() {
     queryKey: ['articles', listParams],
     queryFn: ({ pageParam }) => api.articles({ ...listParams, offset: pageParam }),
     initialPageParam: 0,
+    enabled: !questionsView,
     getNextPageParam: (lastPage, allPages) =>
       lastPage.length === ARTICLES_PAGE_SIZE ? allPages.length * ARTICLES_PAGE_SIZE : undefined,
   })
@@ -421,6 +445,7 @@ export default function App() {
       savedListScrollRef.current = document.getElementById('article-list')?.scrollTop ?? 0
       savedSidebarScrollRef.current = document.getElementById('sidebar-scroll')?.scrollTop ?? 0
       setOpenArticleId(article.id)
+      setOpenedQuestionId(null)
       setCursorId(article.id)
       // Anonymous visitors browse read-only — read state can't persist for
       // them server-side (require_user_id rejects the write), so skip the
@@ -438,6 +463,7 @@ export default function App() {
   // them. rAF because none of this exists/has its content back — the row,
   // and the list/sidebar's real children — until this state update commits.
   const closeArticle = useCallback(() => {
+    setOpenedQuestionId(null)
     setOpenArticleId((id) => {
       if (id !== null) {
         requestAnimationFrame(() => {
@@ -452,6 +478,19 @@ export default function App() {
       return null
     })
   }, [])
+
+  const openQuestion = (articleId: number, questionId: number) => {
+    savedSidebarScrollRef.current = document.getElementById('sidebar-scroll')?.scrollTop ?? 0
+    setOpenedQuestionId(questionId)
+    setOpenArticleId(articleId)
+  }
+
+  useEffect(() => {
+    if (openArticleId !== null && openArticleQuery.isError && !openArticleQuery.data) {
+      closeArticle()
+      showNotice('Couldn’t open this article.')
+    }
+  }, [openArticleId, openArticleQuery.isError, openArticleQuery.data, closeArticle, showNotice])
 
   const articles = useMemo(() => articlesQuery.data?.pages.flat() ?? [], [articlesQuery.data])
 
@@ -491,8 +530,9 @@ export default function App() {
   // visible on screen (both panes stay mounted underneath; see App.tsx's
   // render below and index.css's `.reader-overlay`).
   const readerOpen = openArticleId !== null
+  const readerLoading = readerOpen && (!openArticleDisplayData || (openedQuestionId !== null && meQuery.isPending))
 
-  const openArticleIndex = articles.findIndex((a) => a.id === openArticleId)
+  const openArticleIndex = questionsView ? -1 : articles.findIndex((a) => a.id === openArticleId)
   const hasPrev = openArticleIndex > 0
   const hasLoadedNext = openArticleIndex !== -1 && openArticleIndex < articles.length - 1
   // Past the last loaded article, Next (and the swipe) carries on into the
@@ -549,7 +589,7 @@ export default function App() {
     const handler = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName
       if (tag === 'TEXTAREA' || tag === 'INPUT') return
-      if (openArticleId !== null) return // reader owns Esc itself
+      if (openArticleId !== null || questionsView) return // native controls in My questions
 
       if (e.key === 'j' || e.key === 'k') {
         e.preventDefault()
@@ -577,7 +617,7 @@ export default function App() {
     }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
-  }, [articles, cursorId, openArticleId, openArticle, toggleReadMutation, refreshMutation, isAnonymous])
+  }, [articles, cursorId, openArticleId, openArticle, toggleReadMutation, refreshMutation, isAnonymous, questionsView])
 
   const totalUnread = (sourcesQuery.data ?? []).reduce((n, s) => n + s.unread_count, 0)
   const totalStarred = articles.filter((a) => a.is_starred).length
@@ -587,7 +627,7 @@ export default function App() {
       ? VIEW_TITLES[selection.view]
       : selection.kind === 'source'
         ? selection.title
-        : selection.folder
+        : selection.kind === 'folder' ? selection.folder : 'My questions'
 
   if (needsLogin) {
     // `required` mode only — Apache owns login entirely in
@@ -688,7 +728,7 @@ export default function App() {
               <div>
                 <span className="main__title">{headerTitle}</span>
                 {/* Hidden until the list arrives, rather than "0 items". */}
-                {!articlesQuery.isPending && (
+                {!questionsView && !articlesQuery.isPending && (
                   <span className="main__title-count">
                     {articles.length}
                     {articlesQuery.hasNextPage ? '+' : ''} items
@@ -698,7 +738,13 @@ export default function App() {
             </div>
           </div>
         )}
-        <ArticleList
+        {questionsView ? (
+          !isAnonymous ? (
+            <QuestionsList hidden={readerOpen} onOpen={openQuestion} />
+          ) : !readerOpen && (
+            <p className="questions-list__status">{meQuery.isPending ? 'Loading questions…' : 'Sign in to see your questions.'}</p>
+          )
+        ) : <ArticleList
           articles={articles}
           selectedId={cursorId}
           onOpen={openArticle}
@@ -711,12 +757,24 @@ export default function App() {
           refreshEnabled={!isAnonymous}
           loading={articlesQuery.isPending}
           hidden={readerOpen}
-        />
+        />}
       </div>
 
-      {readerOpen && openArticleDisplayData && (
+      {readerLoading && (
+        <div className="reader-overlay" role="dialog" aria-modal="true" aria-label="Opening article"
+          onKeyDown={(event) => { if (event.key === 'Escape') closeArticle() }}>
+          <div className="reader-bar">
+            <button className="icon-btn" onClick={closeArticle} autoFocus aria-label="Close article">
+              <Icon name="back" />
+            </button>
+          </div>
+          <p className="questions-list__status" role="status">Opening article…</p>
+        </div>
+      )}
+      {readerOpen && !readerLoading && openArticleDisplayData && (
         <ArticleReader
           article={openArticleDisplayData}
+          openedQuestionId={isAnonymous ? null : openedQuestionId}
           loading={openArticleQuery.isLoading}
           onClose={closeArticle}
           onToggleStar={() =>

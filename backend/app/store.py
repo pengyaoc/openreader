@@ -372,8 +372,8 @@ def toggle_read(conn: sqlite3.Connection, user_id: int, article_id: int) -> dict
 
 
 # --- article chat -----------------------------------------------------------
-# One thread per (user, article). The CLI holds the model context; these
-# rows are the display copy and the source of truth for reseeding.
+# One thread per (user, article). These rows hold the display copy and
+# restore the conversation context if the CLI session needs to be reseeded.
 
 _CHAT_MESSAGE_COLUMNS = ("id", "role", "body", "created_at")
 
@@ -385,6 +385,53 @@ def get_chat_messages(conn: sqlite3.Connection, user_id: int, article_id: int) -
         (user_id, article_id),
     ).fetchall()
     return [dict(zip(_CHAT_MESSAGE_COLUMNS, r)) for r in rows]
+
+
+def list_question_articles(
+    conn: sqlite3.Connection, user_id: int, query: str, before: int | None, limit: int
+) -> list[dict]:
+    conn.create_function("casefold", 1, str.casefold, deterministic=True)
+    rows = conn.execute(
+        """WITH grouped AS (
+               SELECT article_id, MAX(id) AS latest_id, COUNT(*) AS question_count,
+                      MAX(CASE WHEN :query <> '' AND instr(casefold(body), :query) > 0 THEN id END) AS match_id
+               FROM chat_messages
+               WHERE user_id = :user_id AND role = 'user'
+               GROUP BY article_id
+           )
+           SELECT a.id, a.title, grouped.question_count, latest.created_at,
+                  preview.body, grouped.latest_id
+           FROM grouped
+           JOIN articles a ON a.id = grouped.article_id
+           JOIN chat_messages latest ON latest.id = grouped.latest_id
+           JOIN chat_messages preview ON preview.id = COALESCE(grouped.match_id, grouped.latest_id)
+           WHERE (:before IS NULL OR grouped.latest_id < :before)
+             AND (:query = '' OR grouped.match_id IS NOT NULL OR instr(casefold(a.title), :query) > 0)
+           ORDER BY grouped.latest_id DESC
+           LIMIT :limit""",
+        {"user_id": user_id, "query": query.casefold(), "before": before, "limit": limit},
+    )
+    columns = ("article_id", "title", "question_count", "last_asked_at", "preview", "latest_question_id")
+    return [dict(zip(columns, row)) for row in rows]
+
+
+def get_article_questions(conn: sqlite3.Connection, user_id: int, article_id: int) -> list[dict]:
+    rows = conn.execute(
+        """WITH thread AS (
+               SELECT id, role, body, created_at,
+                      LEAD(role) OVER (ORDER BY id) AS next_role,
+                      LEAD(body) OVER (ORDER BY id) AS next_body
+               FROM chat_messages WHERE user_id = ? AND article_id = ?
+           )
+           SELECT id, body, created_at,
+                  CASE WHEN next_role = 'assistant' THEN next_body END
+           FROM thread WHERE role = 'user' ORDER BY id""",
+        (user_id, article_id),
+    )
+    return [
+        {"id": row[0], "question": row[1], "asked_at": row[2], "answer_html": row[3]}
+        for row in rows
+    ]
 
 
 def get_chat_session(conn: sqlite3.Connection, user_id: int, article_id: int) -> dict | None:
@@ -434,13 +481,3 @@ def mark_chat_needs_reseed(conn: sqlite3.Connection, user_id: int, article_id: i
         (user_id, article_id),
     )
     conn.commit()
-
-
-def clear_chat(conn: sqlite3.Connection, user_id: int, article_id: int) -> None:
-    with conn:
-        conn.execute(
-            "DELETE FROM chat_sessions WHERE user_id = ? AND article_id = ?", (user_id, article_id)
-        )
-        conn.execute(
-            "DELETE FROM chat_messages WHERE user_id = ? AND article_id = ?", (user_id, article_id)
-        )

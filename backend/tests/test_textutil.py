@@ -1,10 +1,26 @@
 """Tests for HTML-to-plain-text excerpting and sanitization."""
 from app.ingest.textutil import (
     plain_text_excerpt,
+    reading_text,
     proxy_image_urls,
     sanitize_html,
     tighten_newsletter_whitespace,
 )
+
+
+def test_reading_text_keeps_headings_and_text_blocks_in_order_once():
+    html = (
+        "<h2>Points to consider</h2><p>Before the list.</p>"
+        "<ol><li><p>A <b>single</b> item.</p><ul><li>Nested item.</li></ul></li></ol>"
+        "<figure><img src='chart.png'><figcaption>Chart caption.</figcaption></figure>"
+        "<table><tr><th>Year</th><td>2026</td></tr></table>"
+        "<p>After the list.</p><pre>if ready:<br>    open()</pre><script>ignore()</script><p>End.</p>"
+    )
+    assert reading_text(html).splitlines() == [
+        "Points to consider", "Before the list.", "A single item.", "Nested item.",
+        "Chart caption.", "Year", "2026", "After the list.",
+        "if ready:", "    open()", "End.",
+    ]
 
 
 def test_plain_text_excerpt_strips_tags():

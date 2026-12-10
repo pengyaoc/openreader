@@ -5,7 +5,7 @@
 // the input always sits right on top of it.
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api, chatQueryKey, type SummaryProgress } from '../api'
+import { api, chatQueryKey, ConflictError, questionsQueryKey, type ChatThread, type SummaryProgress } from '../api'
 import { CHAT_FULLSCREEN_QUERY } from '../chatLayout'
 import { Icon } from './Icon'
 
@@ -87,6 +87,7 @@ function useVisualViewport(active: boolean): { height: number; top: number; keyb
 interface Props {
   articleId: number
   articleTitle: string
+  openedQuestionId: number | null
   /** Focus the input on open (ArticleReader decides; on iOS it has already
    *  primed the keyboard during the tap — see chatLayout.ts). */
   autoFocus: boolean
@@ -99,7 +100,7 @@ interface Props {
   chatEnabled: boolean
 }
 
-export function ChatPanel({ articleId, articleTitle, autoFocus, onClose, tab, onTabChange,
+export function ChatPanel({ articleId, articleTitle, openedQuestionId, autoFocus, onClose, tab, onTabChange,
   summaryHtml, summaryProgress, onSummarize, chatEnabled }: Props) {
   const panelId = useId()
   const summary = summaryHtml || summaryProgress?.html || ''
@@ -107,43 +108,66 @@ export function ChatPanel({ articleId, articleTitle, autoFocus, onClose, tab, on
   const tabsRef = useRef<HTMLDivElement>(null)
   const qc = useQueryClient()
   const fullscreen = useMediaQuery(CHAT_FULLSCREEN_QUERY)
+  const showTabs = fullscreen && chatEnabled
   const coarse = useMediaQuery('(pointer: coarse)')
   const viewport = useVisualViewport(fullscreen)
+  const [pendingQuestion, setPendingQuestion] = useState<string | null>(null)
+  const [streamedAnswer, setStreamedAnswer] = useState('')
 
   const thread = useQuery({
     queryKey: chatQueryKey(articleId),
     queryFn: () => api.getChat(articleId),
-    enabled: chatEnabled,
+    enabled: chatEnabled || openedQuestionId !== null,
     // While the server is still answering (this panel's request, or one
     // from before a remount or a dropped connection), poll until it lands.
-    refetchInterval: (q) => (q.state.data?.pending ? 2500 : false),
+    refetchInterval: (q) => (!pendingQuestion && q.state.data?.pending ? 1500 : false),
     // The cached copy (from the 💬 dot's prefetch) can predate a question
     // sent before the panel was closed and reopened.
     refetchOnMount: 'always',
   })
   const messages = thread.data?.messages ?? []
+  const lastMessageId = thread.data ? (thread.data.messages.at(-1)?.id ?? 0) : undefined
   const serverPending = thread.data?.pending ?? null
 
   const [draft, setDraft] = useState('')
-  const [pendingQuestion, setPendingQuestion] = useState<string | null>(null)
   const [error, setError] = useState<{ message: string; question: string } | null>(null)
   const panelRef = useRef<HTMLElement>(null)
   const threadRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  const pendingJump = useRef(openedQuestionId)
+  const followAnswer = useRef(openedQuestionId === null)
+  const lastObservedMessageId = useRef<number | undefined>(undefined)
+
+  useEffect(() => {
+    if (lastMessageId === undefined) return
+    if (lastObservedMessageId.current !== undefined && lastMessageId > lastObservedMessageId.current) {
+      void qc.invalidateQueries({ queryKey: questionsQueryKey })
+    }
+    lastObservedMessageId.current = lastMessageId
+  }, [lastMessageId, qc])
 
   const send = useMutation({
-    mutationFn: (question: string) => api.sendChat(articleId, question),
+    mutationFn: (question: string) => api.sendChat(articleId, question, setStreamedAnswer),
     onMutate: (question) => {
       setPendingQuestion(question)
+      setStreamedAnswer('')
       setError(null)
       setDraft('')
-      return { baseline: messages.length }
+      return { lastMessageId }
     },
-    onSuccess: async () => {
-      // Refetch rather than append: a poll may already have picked the
-      // turn up, and appending would show it twice.
-      await qc.invalidateQueries({ queryKey: chatQueryKey(articleId) })
+    onSuccess: async ({ messages: saved }) => {
+      const key = chatQueryKey(articleId)
+      await qc.cancelQueries({ queryKey: key })
       setPendingQuestion(null)
+      setStreamedAnswer('')
+      qc.setQueryData<ChatThread>(key, current => current && ({
+        messages: [...current.messages, ...saved.filter(message => !current.messages.some(m => m.id === message.id))],
+        pending: null,
+        pending_html: '',
+        failed: null,
+      }))
+      void qc.invalidateQueries({ queryKey: key })
+      void qc.invalidateQueries({ queryKey: questionsQueryKey })
     },
     onError: async (err, question, ctx) => {
       // The response may be lost while the server keeps going (the phone
@@ -151,34 +175,56 @@ export function ChatPanel({ articleId, articleTitle, autoFocus, onClose, tab, on
       // offering Retry, so the same question isn't asked twice.
       const fresh = await thread.refetch()
       setPendingQuestion(null)
-      if (fresh.data?.pending) return // still answering: the poll shows it
-      if ((fresh.data?.messages.length ?? 0) > (ctx?.baseline ?? Infinity)) return // it landed
+      const rejected = err instanceof ConflictError
+      if (!rejected && fresh.data?.pending === question) {
+        setStreamedAnswer('')
+        return // still answering: the poll shows it
+      }
+      if (!rejected && fresh.data?.messages.some(m =>
+        m.role === 'user' && m.id > (ctx?.lastMessageId ?? Infinity) && m.body === question,
+      )) {
+        setStreamedAnswer('')
+        void qc.invalidateQueries({ queryKey: questionsQueryKey })
+        return // it landed
+      }
       setError({ message: err instanceof Error ? err.message : 'Something went wrong', question })
       setDraft((d) => d || question)
     },
   })
   const busy = send.isPending || serverPending !== null
+  const canAsk = chatEnabled && thread.isFetchedAfterMount && !!thread.data
   const shownPending = pendingQuestion ?? serverPending
-
-  const clear = useMutation({
-    mutationFn: () => api.clearChat(articleId),
-    onSuccess: () => {
-      qc.setQueryData(chatQueryKey(articleId), { messages: [], pending: null })
-      setError(null)
-    },
-  })
+  const failed = shownPending ? null : thread.data?.failed
+  const shownError = error ?? (failed && { message: failed.error, question: failed.question })
+  const serverPartial = shownPending && shownPending === serverPending ? thread.data?.pending_html : undefined
+  const recoveredPartial = shownError?.question === failed?.question ? failed?.answer_html : undefined
+  const partial = (shownPending && error ? '' : streamedAnswer) || serverPartial || recoveredPartial || ''
+  const unfinishedQuestion = shownPending ?? shownError?.question
 
   const ask = (text: string) => {
     const question = text.trim()
-    if (!question || question.length > MAX_QUESTION || busy || clear.isPending) return
+    if (!canAsk || !question || question.length > MAX_QUESTION || busy) return
+    followAnswer.current = true
     send.mutate(question)
   }
 
-  // Keep the newest message in view.
+  // Open history links at the selected question. A follow-up scrolls to
+  // the new exchange, as it does when opening chat from the toolbar.
   useLayoutEffect(() => {
     const el = threadRef.current
-    if (el && tab === 'chat') el.scrollTop = el.scrollHeight
-  }, [messages.length, shownPending, error, tab])
+    if (!el || tab !== 'chat') return
+    if (openedQuestionId !== null) {
+      const target = pendingJump.current === null ? null
+        : el.querySelector<HTMLElement>(`[data-question-id="${pendingJump.current}"]`)
+      if (target) {
+        pendingJump.current = null
+        el.scrollTop += target.getBoundingClientRect().top - el.getBoundingClientRect().top - 28
+        target.focus({ preventScroll: true })
+        return
+      }
+    }
+    if (followAnswer.current) el.scrollTop = el.scrollHeight
+  }, [messages.length, shownPending, partial, shownError?.message, tab, openedQuestionId, fullscreen])
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     // Desktop: Enter sends, Shift+Enter breaks the line. Touch keyboards
@@ -199,13 +245,19 @@ export function ChatPanel({ articleId, articleTitle, autoFocus, onClose, tab, on
   }, [])
 
   useEffect(() => {
+    if (tab === 'chat' && openedQuestionId !== null) {
+      if (!threadRef.current?.contains(document.activeElement)) {
+        threadRef.current?.focus({ preventScroll: true })
+      }
+      return
+    }
     if (tab === 'summary' || !autoFocus) {
-      const target = fullscreen
+      const target = showTabs
         ? tabsRef.current?.querySelector<HTMLElement>('[aria-selected="true"]')
         : panelRef.current?.querySelector<HTMLElement>('.chat-panel__thread:not([hidden])')
       target?.focus({ preventScroll: true })
     }
-  }, [tab, autoFocus, fullscreen])
+  }, [tab, autoFocus, showTabs, openedQuestionId])
 
   // Fullscreen assistant owns keyboard navigation until Done/Escape closes it.
   useEffect(() => {
@@ -285,7 +337,6 @@ export function ChatPanel({ articleId, articleTitle, autoFocus, onClose, tab, on
   const keyboardUp = fullscreen && viewport.keyboardUp
 
   const empty = messages.length === 0 && !shownPending
-  const showNewChat = tab === 'chat' && messages.length > 0
 
   return (
     <aside
@@ -297,53 +348,34 @@ export function ChatPanel({ articleId, articleTitle, autoFocus, onClose, tab, on
       aria-modal={fullscreen ? true : undefined}
       aria-label="Article assistant"
     >
-      {(fullscreen || showNewChat) && (
+      {fullscreen && (
         <div className="chat-panel__head">
-          {fullscreen && (
-            <>
-              <button className="chat-panel__done" onClick={onClose}>
-                Done
+          <button className="chat-panel__done" onClick={onClose}>Done</button>
+          <span className="chat-panel__title">{articleTitle}</span>
+          {showTabs && <div className="assistant-tabs" role="tablist" aria-label="Article assistance" ref={tabsRef}>
+            {(['summary', 'chat'] as const).map(t => (
+              <button key={t} id={`${panelId}-${t}-tab`} role="tab"
+                aria-selected={tab === t} aria-controls={`${panelId}-${t}`} tabIndex={tab === t ? 0 : -1}
+                onClick={() => { if (tab !== t) onTabChange(t) }}
+                onKeyDown={e => {
+                  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return
+                  e.preventDefault()
+                  const next = e.key === 'Home' ? 'summary' : e.key === 'End' ? 'chat' : t === 'summary' ? 'chat' : 'summary'
+                  onTabChange(next)
+                  tabsRef.current?.querySelector<HTMLButtonElement>(`[id="${panelId}-${next}-tab"]`)?.focus()
+                }}>
+                <Icon name={t === 'summary' ? 'sparkles' : 'chat'} size={16} />
+                {t === 'summary' ? 'Summary' : 'Chat'}
               </button>
-              <span className="chat-panel__title">{articleTitle}</span>
-              <div className="assistant-tabs" role="tablist" aria-label="Article assistance" ref={tabsRef}>
-                {(['summary', 'chat'] as const).filter(t => t !== 'chat' || chatEnabled).map(t => (
-                  <button key={t} id={`${panelId}-${t}-tab`} role="tab"
-                    aria-selected={tab === t} aria-controls={`${panelId}-${t}`} tabIndex={tab === t ? 0 : -1}
-                    onClick={() => { if (tab !== t) onTabChange(t) }}
-                    onKeyDown={e => {
-                      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key) || !chatEnabled) return
-                      e.preventDefault()
-                      const next = e.key === 'Home' ? 'summary' : e.key === 'End' ? 'chat' : t === 'summary' ? 'chat' : 'summary'
-                      onTabChange(next)
-                      tabsRef.current?.querySelector<HTMLButtonElement>(`[id="${panelId}-${next}-tab"]`)?.focus()
-                    }}>
-                    <Icon name={t === 'summary' ? 'sparkles' : 'chat'} size={16} />
-                    {t === 'summary' ? 'Summary' : 'Chat'}
-                  </button>
-                ))}
-              </div>
-            </>
-          )}
-          {showNewChat && (
-            <div className="chat-panel__head-actions">
-              <button
-                className="chat-panel__link"
-                disabled={clear.isPending || busy}
-                onClick={() => {
-                  if (window.confirm('Start a new chat? This clears the conversation for this article.')) clear.mutate()
-                }}
-              >
-                New chat
-              </button>
-            </div>
-          )}
+            ))}
+          </div>}
         </div>
       )}
 
       <div className="chat-panel__thread summary-panel" hidden={tab !== 'summary'}
-        id={`${panelId}-summary`} role={fullscreen ? 'tabpanel' : 'region'}
-        aria-labelledby={fullscreen ? `${panelId}-summary-tab` : undefined}
-        aria-label={fullscreen ? undefined : 'AI summary'} tabIndex={0}>
+        id={`${panelId}-summary`} role={showTabs ? 'tabpanel' : 'region'}
+        aria-labelledby={showTabs ? `${panelId}-summary-tab` : undefined}
+        aria-label={showTabs ? undefined : 'AI summary'} tabIndex={0}>
         <div className="summary-panel__label">AI summary · Based on this article</div>
         {summary && <div className="reader-body chat-msg--answer" dangerouslySetInnerHTML={{ __html: summary }} />}
         {(summaryBusy || (!summary && !summaryProgress?.error)) && (
@@ -365,18 +397,25 @@ export function ChatPanel({ articleId, articleTitle, autoFocus, onClose, tab, on
       </div>
 
       <div className="chat-panel__thread" ref={threadRef} hidden={tab !== 'chat'}
-        id={`${panelId}-chat`} role={fullscreen ? 'tabpanel' : 'region'}
-        aria-labelledby={fullscreen ? `${panelId}-chat-tab` : undefined}
-        aria-label={fullscreen ? undefined : 'Article chat'} tabIndex={0}>
+        onScroll={(e) => {
+          const el = e.currentTarget
+          followAnswer.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48
+        }}
+        id={`${panelId}-chat`} role={showTabs ? 'tabpanel' : 'region'}
+        aria-labelledby={showTabs ? `${panelId}-chat-tab` : undefined}
+        aria-label={showTabs ? undefined : 'Article chat'} tabIndex={0}>
         {thread.isLoading ? (
           <div className="chat-panel__status">Loading…</div>
-        ) : thread.isError ? (
-          <div className="chat-panel__error">Couldn't load this conversation.</div>
-        ) : empty ? (
+        ) : thread.isError && !thread.data ? (
+          <div className="chat-panel__error" role="alert">
+            Couldn't load this conversation.{' '}
+            <button className="chat-panel__link" onClick={() => thread.refetch()}>Retry</button>
+          </div>
+        ) : empty && chatEnabled ? (
           <div className="chat-panel__starters">
             <p className="chat-panel__intro">Explore this article</p>
             {STARTERS.map((s) => (
-              <button key={s} className="chat-panel__starter" disabled={busy || clear.isPending} onClick={() => ask(s)}>
+              <button key={s} className="chat-panel__starter" disabled={!canAsk || busy} onClick={() => ask(s)}>
                 {s}
               </button>
             ))}
@@ -384,7 +423,8 @@ export function ChatPanel({ articleId, articleTitle, autoFocus, onClose, tab, on
         ) : (
           messages.map((m) =>
             m.role === 'user' ? (
-              <div key={m.id} className="chat-msg chat-msg--user">
+              <div key={m.id} className="chat-msg chat-msg--user" data-question-id={m.id}
+                tabIndex={m.id === openedQuestionId ? -1 : undefined}>
                 {m.body}
               </div>
             ) : (
@@ -396,18 +436,23 @@ export function ChatPanel({ articleId, articleTitle, autoFocus, onClose, tab, on
             ),
           )
         )}
-        {shownPending && (
+        {unfinishedQuestion && (
           <>
-            <div className="chat-msg chat-msg--user">{shownPending}</div>
-            <div className="chat-panel__status">
-              <span className="spinner" /> Thinking…
-            </div>
+            <div className="chat-msg chat-msg--user">{unfinishedQuestion}</div>
+            {partial && (
+              <div className="chat-msg chat-msg--answer reader-body" dangerouslySetInnerHTML={{ __html: partial }} />
+            )}
+            {shownPending && (
+              <div className="chat-panel__status" role="status">
+                <span className="spinner" /> {partial ? 'Writing…' : 'Thinking…'}
+              </div>
+            )}
           </>
         )}
-        {error && (
+        {shownError && (
           <div className="chat-panel__error" role="alert">
-            {error.message}{' '}
-            <button className="chat-panel__link" onClick={() => ask(error.question)} disabled={busy}>
+            {shownError.message}{' '}
+            <button className="chat-panel__link" onClick={() => ask(shownError.question)} disabled={!canAsk || busy}>
               Retry
             </button>
           </div>
@@ -416,7 +461,7 @@ export function ChatPanel({ articleId, articleTitle, autoFocus, onClose, tab, on
 
       <form
         className="chat-panel__composer"
-        hidden={tab !== 'chat'}
+        hidden={tab !== 'chat' || !chatEnabled}
         onSubmit={(e) => {
           e.preventDefault()
           ask(draft)
@@ -436,7 +481,7 @@ export function ChatPanel({ articleId, articleTitle, autoFocus, onClose, tab, on
         <button
           type="submit"
           className="chat-panel__send"
-          disabled={busy || clear.isPending || !draft.trim()}
+          disabled={!canAsk || busy || !draft.trim()}
           aria-label="Send"
           title={coarse ? 'Send message' : 'Send message (Enter)'}
         >

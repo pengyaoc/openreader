@@ -155,6 +155,14 @@ export function Sidebar({
                   active={isSame(selection, { kind: 'saved', view: 'starred' })}
                   onClick={() => select({ kind: 'saved', view: 'starred' })}
                 />
+                {!readOnly && (
+                  <NavRow
+                    label="My questions"
+                    icon="chat"
+                    active={selection.kind === 'questions'}
+                    onClick={() => select({ kind: 'questions' })}
+                  />
+                )}
               </div>
 
               {folders.map(([folder, folderSources]) => (

@@ -53,6 +53,53 @@ def plain_text_excerpt(html: str | None, limit: int | None = 300) -> str:
     return text if limit is None else text[:limit]
 
 
+_READING_BLOCKS = frozenset({
+    "article", "section", "div", "p", "br", "hr", "h1", "h2", "h3", "h4", "h5", "h6",
+    "ul", "ol", "li", "blockquote", "figure", "figcaption", "pre", "table", "caption",
+    "tr", "th", "td", "dl", "dt", "dd",
+})
+
+
+def reading_text(html: str | None) -> str:
+    """Preserve the reader's textual content and order for summaries and chat."""
+    if not html:
+        return ""
+    body = HTMLParser(html).body
+    pending = [body] if body is not None else []
+    lines: list[str] = []
+    line: list[str] = []
+
+    def finish_line() -> None:
+        if line:
+            text = " ".join("".join(line).split())
+            if text:
+                lines.append(text)
+            line.clear()
+
+    while pending:
+        node = pending.pop()
+        if node is None:
+            finish_line()
+        elif node.tag == "-text":
+            line.append(node.text())
+        elif node.tag == "pre":
+            finish_line()
+            if node.child is not None:
+                preformatted = "".join(
+                    "\n" if child.tag == "br" else child.text()
+                    for child in node.child.traverse(include_text=True) if child.tag in {"-text", "br"}
+                )
+                if preformatted:
+                    lines.append(preformatted.rstrip("\n"))
+        elif node.tag not in {"script", "style", "template", "noscript"}:
+            if node.tag in _READING_BLOCKS:
+                finish_line()
+                pending.append(None)  # Finish the block after its children.
+            pending.extend(reversed(list(node.iter(include_text=True))))
+    finish_line()
+    return "\n".join(lines)
+
+
 # Inline-style declarations that mean "this element is not shown". Email
 # templates rely on these heavily: the inbox preheader (a duplicate of the
 # standfirst, padded with &nbsp;), dark-mode variants of logos/icons that a

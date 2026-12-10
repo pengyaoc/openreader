@@ -597,6 +597,120 @@ a {
   overflow-y: auto;
 }
 
+.questions-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.questions-list__inner {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 20px clamp(16px, 4vw, 50px) calc(24px + env(safe-area-inset-bottom));
+}
+
+.questions-list__search {
+  width: 100%;
+  padding: 10px 12px;
+  margin: 0 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--bg-raised);
+  color: var(--ink);
+  font: inherit;
+  font-size: 16px;
+}
+
+.questions-list__article {
+  border-bottom: 1px solid var(--line);
+}
+
+.questions-list__row {
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 14px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+}
+
+.questions-list__row:hover,
+.questions-list__row[aria-expanded='true'] {
+  background: var(--bg-hover);
+}
+
+.questions-list__row > span {
+  grid-column: 1;
+  overflow-wrap: anywhere;
+}
+
+.questions-list__row > svg {
+  grid-column: 2;
+  grid-row: 1 / 4;
+  color: var(--ink-dim);
+}
+
+.questions-list__row[aria-expanded='true'] > svg {
+  transform: rotate(90deg);
+}
+
+.questions-list__title {
+  font-size: 17px;
+  font-weight: 650;
+}
+
+.questions-list__preview {
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  color: var(--ink-dim);
+}
+
+.questions-list__meta,
+.questions-list__status {
+  color: var(--ink-dim);
+  font-size: 13px;
+}
+
+.questions-list__status {
+  margin: 0;
+  padding: 14px 12px;
+}
+
+.questions-list__exchanges {
+  padding: 4px 12px 12px;
+}
+
+.questions-list__exchange {
+  padding: 8px 4px;
+  overflow-wrap: anywhere;
+}
+
+.questions-list__exchange + .questions-list__exchange {
+  border-top: 1px solid var(--line);
+}
+
+.questions-list__exchange summary {
+  min-height: 32px;
+  padding: 6px 0;
+  cursor: pointer;
+  white-space: pre-wrap;
+}
+
+.questions-list__answer {
+  padding: 8px 0;
+}
+
+.questions-list__exchange > button {
+  padding: 8px 0;
+}
+
 .pull-indicator {
   display: flex;
   align-items: center;
@@ -2345,13 +2459,6 @@ html:has(.reader-overlay) {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.chat-panel__head-actions {
-  margin-left: auto;
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
 .chat-panel__link {
   background: none;
   border: none;
@@ -2402,27 +2509,26 @@ html:has(.reader-overlay) {
 .chat-msg--answer.reader-body > :last-child {
   margin-bottom: 0;
 }
-/* Readability over the article's own styles (2026-11-08): the beyond-
-   the-article note is set apart by a shaded box and a label line, not by
-   grey text, and quotes from the article are upright and full-strength,
-   keeping only the amber bar. */
-.chat-msg--answer .beyond {
-  color: var(--ink);
-  background: var(--bg-hover);
-  border-radius: 10px;
-  padding: 12px 14px;
+.reader-body :is(section, p).beyond {
+  margin-block-start: 20px;
+  padding-inline-start: 14px;
+  border-inline-start: 2px solid var(--violet);
 }
-.chat-msg--answer .beyond > :last-child {
-  margin-bottom: 0;
+.reader-body :is(section, p).beyond:first-child {
+  margin-block-start: 0;
 }
-.chat-msg--answer .beyond b:first-child {
+.reader-body section.beyond > h4,
+.reader-body p.beyond > :is(b, strong):first-child {
   display: block;
-  margin-bottom: 4px;
-  color: var(--ink-dim);
+  margin: 0 0 6px;
+  color: var(--violet);
   font-family: var(--font-ui);
   font-size: 13px;
   font-weight: 700;
-  letter-spacing: 0.02em;
+  line-height: 1.4;
+}
+.reader-body section.beyond > :last-child {
+  margin-bottom: 0;
 }
 .chat-msg--answer blockquote {
   color: var(--ink);

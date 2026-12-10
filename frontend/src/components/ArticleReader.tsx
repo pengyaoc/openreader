@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useId,
   useRef,
@@ -17,6 +18,7 @@ import { Icon } from './Icon'
 
 interface Props {
   article: Article
+  openedQuestionId: number | null
   loading: boolean
   onClose: () => void
   onToggleStar: () => void
@@ -106,6 +108,7 @@ function withLazyImages(html: string): string {
 
 export function ArticleReader({
   article,
+  openedQuestionId,
   loading,
   onClose,
   onToggleStar,
@@ -122,12 +125,15 @@ export function ArticleReader({
 }: Props) {
   // The assistant belongs to the article it was opened on: moving to
   // another article closes it.
-  const [chatOpen, setChatOpen] = useState(false)
+  const [chatOpen, setChatOpen] = useState(openedQuestionId !== null)
+  const [questionTarget, setQuestionTarget] = useState(openedQuestionId)
+  const titleRef = useRef<HTMLHeadingElement>(null)
   const [panelTab, setPanelTab] = useState<'summary' | 'chat'>('chat')
   const summaryProgress = useQuery<SummaryProgress>({ queryKey: summaryProgressKey(article.id), queryFn: skipToken })
   const summarizing = summaryProgress.data?.pending ?? false
   const openSummary = () => {
     if (loading) return
+    setQuestionTarget(null)
     setPanelTab('summary')
     setChatFocus(false)
     setChatOpen(true)
@@ -139,6 +145,7 @@ export function ArticleReader({
   if (chatFor !== article.id) {
     setChatFor(article.id)
     setChatOpen(false)
+    setQuestionTarget(null)
   }
   // Loaded on open (cheap) so the chat button can show a dot for an existing thread and
   // the panel opens already filled.
@@ -152,11 +159,17 @@ export function ArticleReader({
   // Full-screen (phone): only for a new conversation, since the keyboard
   // would cover half of an existing one.
   const [chatFocus, setChatFocus] = useState(false)
+  const closeAssistant = useCallback(() => {
+    setChatOpen(false)
+    setQuestionTarget(null)
+    if (openedQuestionId !== null) requestAnimationFrame(() => titleRef.current?.focus({ preventScroll: true }))
+  }, [openedQuestionId])
   const toggleChat = () => {
     if (chatOpenRef.current && panelTab === 'chat') {
-      setChatOpen(false)
+      closeAssistant()
       return
     }
+    if (loading) return
     const fullscreen = window.matchMedia(CHAT_FULLSCREEN_QUERY).matches
     const focus = !fullscreen || !hasChat
     if (focus && fullscreen) primeKeyboard()
@@ -192,11 +205,11 @@ export function ArticleReader({
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (viewingRef.current) return
+      if (e.defaultPrevented || viewingRef.current) return
       const target = e.target as HTMLElement | null
       if (target && (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT' || target.isContentEditable)) {
         // Typing in the chat box: only Esc means something here — close chat.
-        if (e.key === 'Escape') setChatOpen(false)
+        if (e.key === 'Escape') closeAssistant()
         return
       }
       if (e.key === 'c' && chatEnabled && !e.metaKey && !e.ctrlKey && !e.altKey) {
@@ -207,7 +220,7 @@ export function ArticleReader({
       }
       else if (e.key === 'Escape') {
         // Esc closes the chat first, then the article.
-        if (chatOpenRef.current) setChatOpen(false)
+        if (chatOpenRef.current) closeAssistant()
         else onClose()
       }
       else if (e.key === 'ArrowLeft' && hasPrev) onPrev()
@@ -216,7 +229,7 @@ export function ArticleReader({
     }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
-  }, [onClose, onPrev, onNext, onToggleRead, hasPrev, hasNext, chatEnabled])
+  }, [onClose, onPrev, onNext, onToggleRead, hasPrev, hasNext, chatEnabled, closeAssistant])
 
   const scrollRef = useRef<HTMLDivElement>(null)
   const stageRef = useRef<HTMLDivElement>(null)
@@ -243,7 +256,6 @@ export function ArticleReader({
   }
   const progressRef = useRef<HTMLDivElement>(null)
   useReadingProgress(scrollRef, progressRef)
-  const titleRef = useRef<HTMLHeadingElement>(null)
   const titleId = useId()
   // Opening AI assistance never changes the article's reading position.
   useEffect(() => {
@@ -258,8 +270,8 @@ export function ArticleReader({
   // toolbar) meant Close/Summarize/Star were announced before the
   // article itself. The toolbar is still reachable by swiping backward.
   useEffect(() => {
-    titleRef.current?.focus()
-  }, [article.id])
+    if (openedQuestionId === null) titleRef.current?.focus()
+  }, [article.id, openedQuestionId])
   return (
     <div className="reader-overlay" role="dialog" aria-modal="true" aria-labelledby={titleId}>
       <div className="reader-bar">
@@ -291,6 +303,7 @@ export function ArticleReader({
             <button
               className={`icon-btn chat-toggle ${chatOpen && panelTab === 'chat' ? 'active' : ''}`}
               onClick={toggleChat}
+              disabled={loading}
               title={chatOpen && panelTab === 'chat' ? 'Close chat (c)' : 'Ask about this article (c)'}
               aria-pressed={chatOpen && panelTab === 'chat'}
               aria-label="Ask about this article"
@@ -424,6 +437,7 @@ export function ArticleReader({
         <ChatPanel
           key={article.id}
           articleId={article.id}
+          openedQuestionId={questionTarget}
           tab={panelTab}
           onTabChange={(tab) => {
             if (tab === 'summary') openSummary()
@@ -435,7 +449,7 @@ export function ArticleReader({
           chatEnabled={chatEnabled}
           articleTitle={article.title}
           autoFocus={chatFocus}
-          onClose={() => setChatOpen(false)}
+          onClose={closeAssistant}
         />
       )}
       </div>

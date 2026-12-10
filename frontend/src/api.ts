@@ -30,8 +30,33 @@ export interface ChatMessage {
   created_at: string
 }
 
+export interface ChatThread {
+  messages: ChatMessage[]
+  pending: string | null
+  pending_html?: string
+  failed?: { question: string; answer_html: string; error: string } | null
+}
+
 /** React Query key for one article's chat thread. */
 export const chatQueryKey = (articleId: number) => ['chat', articleId] as const
+
+export const questionsQueryKey = ['questions'] as const
+
+export interface QuestionArticle {
+  article_id: number
+  title: string
+  question_count: number
+  last_asked_at: string
+  preview: string
+  latest_question_id: number
+}
+
+export interface ArticleQuestion {
+  id: number
+  question: string
+  asked_at: string
+  answer_html: string | null
+}
 
 export interface Article {
   id: number
@@ -193,6 +218,7 @@ export interface Me {
 // mode (this deployment's default) lets reads through anonymously; see
 // docs/WORKLOG.md, 2026-09-05.
 export class UnauthorizedError extends Error {}
+export class ConflictError extends Error {}
 
 // Thrown on a 403 — the caller completed Google sign-in (Apache accepts
 // any Google account; it doesn't know about READER_ALLOWED_EMAILS), but
@@ -229,6 +255,7 @@ async function json<T>(res: Response): Promise<T> {
       /* ignore */
     }
     if (res.status === 403) throw new ForbiddenError(detail, email)
+    if (res.status === 409) throw new ConflictError(detail)
     throw new Error(detail)
   }
   return res.json()
@@ -241,14 +268,14 @@ export interface SummaryProgress {
 }
 export const summaryProgressKey = (id: number) => ['summary-progress', id] as const
 
-async function streamSummary(id: number, onProgress: (html: string) => void) {
-  const res = await apiFetch(`/api/articles/${id}/summarize`, {
-    method: 'POST', headers: { Accept: 'text/event-stream' },
-  })
+async function readGeneration<T>(
+  res: Response, field: 'summary_html' | 'answer_html', onProgress: (html: string) => void,
+  interrupted: string,
+): Promise<T> {
   if (!res.ok || !res.headers.get('content-type')?.includes('text/event-stream')) {
-    return json<{ summary_html: string; llm_summary_at: string }>(res)
+    return json<T>(res)
   }
-  if (!res.body) throw new Error('Summary stream is unavailable. Try again.')
+  if (!res.body) throw new Error(interrupted)
   const reader = res.body.getReader()
   const decoder = new TextDecoder()
   let buffer = ''
@@ -264,15 +291,35 @@ async function streamSummary(id: number, onProgress: (html: string) => void) {
         if (!data) continue
         const event = JSON.parse(data)
         if (event.type === 'error') throw new Error(event.error)
-        if (event.type === 'progress') onProgress(event.summary_html)
-        if (event.type === 'done') return event as { summary_html: string; llm_summary_at: string }
+        if (event.type === 'progress' && typeof event[field] === 'string') onProgress(event[field])
+        if (event.type === 'done') return event as T
       }
-      if (done) throw new Error('Connection interrupted. Reconnect to finish the summary.')
+      if (done) throw new Error(interrupted)
     }
   } finally {
     await reader.cancel().catch(() => {})
     reader.releaseLock()
   }
+}
+
+async function streamSummary(id: number, onProgress: (html: string) => void) {
+  const res = await apiFetch(`/api/articles/${id}/summarize`, {
+    method: 'POST', headers: { Accept: 'text/event-stream' },
+  })
+  return readGeneration<{ summary_html: string; llm_summary_at: string }>(
+    res, 'summary_html', onProgress, 'Connection interrupted. Reconnect to finish the summary.',
+  )
+}
+
+async function streamChat(id: number, question: string, onProgress: (html: string) => void) {
+  const res = await apiFetch(`/api/articles/${id}/chat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+    body: JSON.stringify({ question }),
+  })
+  return readGeneration<{ messages: ChatMessage[] }>(
+    res, 'answer_html', onProgress, 'Connection interrupted while answering.',
+  )
 }
 
 export const api = {
@@ -282,6 +329,17 @@ export const api = {
   me: () => apiFetch('/api/me').then((r) => json<Me>(r)),
 
   sources: () => apiFetch('/api/sources').then((r) => json<Source[]>(r)),
+
+  questionArticles: (query: string, before: number | null, limit: number) => {
+    return apiFetch('/api/questions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ q: query, before, limit }),
+    }).then((r) => json<QuestionArticle[]>(r))
+  },
+
+  articleQuestions: (id: number) =>
+    apiFetch(`/api/questions/${id}`).then((r) => json<ArticleQuestion[]>(r)),
 
   articles: (params: {
     view?: string
@@ -313,22 +371,9 @@ export const api = {
 
   /** `pending` is the question still being answered on the server, if any. */
   getChat: (id: number) =>
-    apiFetch(`/api/articles/${id}/chat`).then((r) =>
-      json<{ messages: ChatMessage[]; pending: string | null }>(r),
-    ),
+    apiFetch(`/api/articles/${id}/chat`).then((r) => json<ChatThread>(r)),
 
-  sendChat: (id: number, question: string) =>
-    apiFetch(`/api/articles/${id}/chat`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ question }),
-    }).then((r) => json<{ messages: ChatMessage[] }>(r)),
-
-  clearChat: async (id: number): Promise<void> => {
-    const res = await apiFetch(`/api/articles/${id}/chat`, { method: 'DELETE' })
-    if (!res.ok) await json<unknown>(res)
-  },
-
+  sendChat: streamChat,
 
   toggleRead: (id: number) =>
     apiFetch(`/api/articles/${id}/toggle-read`, { method: 'POST' }).then((r) =>

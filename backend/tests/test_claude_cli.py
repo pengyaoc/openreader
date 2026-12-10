@@ -2,6 +2,7 @@
 the missing-session signal, and the process-wide one-at-a-time slot."""
 import json
 import subprocess
+import sys
 import threading
 import time
 
@@ -15,6 +16,7 @@ from app.claude_cli import (
     SessionMissingError,
     default_runner,
     run_structured,
+    stream_html,
 )
 
 
@@ -70,6 +72,25 @@ def test_run_structured_returns_key():
         return _completed(json.dumps({"structured_output": {"answer_html": "<p>a</p>"}}))
 
     assert run_structured(["claude"], "q", 5.0, None, runner, key="answer_html") == "<p>a</p>"
+
+
+@pytest.mark.parametrize("code", [
+    "import sys; sys.stdout.buffer.write(bytes([255]))",
+    "print('{\"type\":\"result\",\"result\":{\"bad\":true}}')",
+])
+def test_stream_rejects_malformed_output(code):
+    with pytest.raises(ClaudeError):
+        stream_html([sys.executable, "-c", code], "", 5.0, None, str, lambda _: None)
+
+
+def test_stream_recognizes_missing_session_after_long_diagnostics():
+    code = (
+        "import sys; "
+        "sys.stderr.write('x' * 4595 + 'No conversation found with session ID: missing'); "
+        "sys.exit(1)"
+    )
+    with pytest.raises(SessionMissingError):
+        stream_html([sys.executable, "-c", code], "", 5.0, None, str, lambda _: None)
 
 
 def test_slot_serializes_and_rejects_third_waiter():
