@@ -114,3 +114,63 @@ def test_summarize_text_raises_on_timeout():
 
     with pytest.raises(ClaudeError, match="timed out"):
         summarize_text("article text", word_count=500, runner=runner, timeout=1.0)
+
+
+# Exercise the actual pipe reader and process cleanup with a tiny Python child,
+# never a live Claude call. Fragmentation deliberately splits an HTML element.
+def _stream_child(monkeypatch, chunks, *, success=True, hang=False):
+    import sys
+    import app.summarize as module
+    events = [{"type": "stream_event", "event": {"type": "content_block_delta",
+               "delta": {"type": "text_delta", "text": chunk}}} for chunk in chunks]
+    if not hang:
+        events.append({"type": "result", "is_error": not success,
+                       "result": "".join(chunks) if success else "usage limit reached"})
+    script = "import time; pass; " + "; ".join(f"print({json.dumps(e)!r}, flush=True)" for e in events)
+    if hang:
+        script += "time.sleep(60)" if not events else "; time.sleep(60)"
+    popen = subprocess.Popen
+    seen = {}
+
+    def spawn(cmd, **kwargs):
+        seen["cmd"] = cmd
+        seen["env"] = kwargs["env"]
+        proc = popen([sys.executable, "-c", script], **kwargs)
+        seen["process"] = proc
+        return proc
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "must-not-be-inherited")
+    monkeypatch.setattr(module.subprocess, "Popen", spawn)
+    return module, seen
+
+
+def test_summary_stream_reveals_completed_sanitized_blocks(monkeypatch):
+    module, seen = _stream_child(monkeypatch, [
+        "<p>First <str", "ong>point</strong></p><ul><li>Sec", "ond</li></ul>",
+        "<script>bad()</script><p>Third</p>",
+    ])
+    updates = []
+    final = module.summarize_stream("article", 1, updates.append)
+    assert updates[0] == "<p>First <strong>point</strong></p>"
+    assert "Second" in updates[1]
+    assert all("<script>" not in html and "bad()" not in html for html in updates)
+    assert "Third" in final
+    assert "--bare" not in seen["cmd"]
+    assert "--json-schema" not in seen["cmd"]
+    assert "--include-partial-messages" in seen["cmd"]
+    assert "ANTHROPIC_API_KEY" not in seen["env"]
+
+
+def test_summary_stream_keeps_partial_content_on_model_failure(monkeypatch):
+    module, _ = _stream_child(monkeypatch, ["<p>Readable part</p>"], success=False)
+    updates = []
+    with pytest.raises(ClaudeError, match="usage limit"):
+        module.summarize_stream("article", 1, updates.append)
+    assert updates == ["<p>Readable part</p>"]
+
+
+def test_summary_stream_timeout_kills_and_reaps_child(monkeypatch):
+    module, seen = _stream_child(monkeypatch, [], hang=True)
+    with pytest.raises(ClaudeError, match="timed out"):
+        module.summarize_stream("article", 1, lambda html: None, timeout=0.1)
+    assert seen["process"].poll() is not None

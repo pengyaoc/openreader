@@ -8,6 +8,8 @@ import {
 } from '@tanstack/react-query'
 import {
   api,
+  summaryProgressKey,
+  type SummaryProgress,
   ForbiddenError,
   SIGNIN_URL,
   UnauthorizedError,
@@ -341,12 +343,21 @@ export default function App() {
   })
 
   const summarizeMutation = useMutation({
-    mutationFn: (id: number) => api.summarize(id),
+    mutationFn: (id: number) => api.summarize(id, html => {
+      qc.setQueryData<SummaryProgress>(summaryProgressKey(id), old => ({ html: html || old?.html || '', pending: true, error: null }))
+    }),
+    onMutate: (id) => {
+      qc.setQueryData<SummaryProgress>(summaryProgressKey(id), old => ({ html: old?.html ?? '', pending: true, error: null }))
+    },
+    onError: (error, id) => {
+      qc.setQueryData<SummaryProgress>(summaryProgressKey(id), old => ({ html: old?.html ?? '', pending: false, error: error.message }))
+    },
     onSuccess: (data, id) => {
       patchArticleCaches(qc, id, {
         llm_summary_html: data.summary_html,
         llm_summary_at: data.llm_summary_at,
       })
+      qc.setQueryData<SummaryProgress>(summaryProgressKey(id), { html: data.summary_html, pending: false, error: null })
     },
   })
 
@@ -721,10 +732,9 @@ export default function App() {
           onSummarize={() =>
             isAnonymous
               ? showNotice('AI summaries are turned off in this read-only demo to avoid unexpected costs.')
-              : summarizeMutation.mutate(openArticleId)
+              : !qc.getQueryData<SummaryProgress>(summaryProgressKey(openArticleId))?.pending && summarizeMutation.mutate(openArticleId)
           }
-          summarizing={summarizeMutation.isPending}
-          llmEnabled={llmStatusQuery.data?.enabled ?? false}
+          llmEnabled={(llmStatusQuery.data?.enabled ?? false) && !isAnonymous}
           chatEnabled={(llmStatusQuery.data?.enabled ?? false) && !isAnonymous}
           onPrev={goPrev}
           onNext={goNext}

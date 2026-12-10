@@ -1424,3 +1424,129 @@ def test_summarize_waiting_click_reuses_the_summary_just_made(monkeypatch, tmp_p
 
     assert len(calls) == 1
     assert second == first
+
+
+# SSE summary generation shares the same auth, persistence and Claude slot as
+# the JSON endpoint; transport disconnects must not cause duplicate work.
+def _summary_events(response):
+    import json
+    return [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+
+
+def test_summary_stream_generates_persists_and_reuses_cache(monkeypatch, tmp_path):
+    from app.api import articles
+    calls = []
+
+    def stream(text, count, publish, **kwargs):
+        calls.append(text)
+        publish("<p>First point</p>")
+        return "<p>First point</p><p>Second point</p>"
+
+    monkeypatch.setattr(articles, "summarize_stream", stream)
+    client = _client_with_llm_enabled(tmp_path)
+    article_id = client.get("/api/articles").json()[0]["id"]
+    response = client.post(f"/api/articles/{article_id}/summarize", headers={"Accept": "text/event-stream"})
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert response.headers["cache-control"] == "no-cache, no-transform"
+    events = _summary_events(response)
+    assert any(e.get("summary_html") == "<p>First point</p>" for e in events)
+    assert events[-1]["type"] == "done"
+    assert events[-1]["llm_summary_at"]
+    detail = client.get(f"/api/articles/{article_id}").json()
+    assert detail["llm_summary_html"] == events[-1]["summary_html"]
+    cached = client.post(f"/api/articles/{article_id}/summarize", headers={"Accept": "text/event-stream"})
+    assert cached.json()["summary_html"] == detail["llm_summary_html"]
+    assert len(calls) == 1
+
+
+def test_summary_stream_error_preserves_partial_without_caching(monkeypatch, tmp_path):
+    from app.api import articles
+    from app.claude_cli import ClaudeError
+
+    def fail(text, count, publish, **kwargs):
+        publish("<p>Readable part</p>")
+        raise ClaudeError("usage limit reached")
+
+    monkeypatch.setattr(articles, "summarize_stream", fail)
+    client = _client_with_llm_enabled(tmp_path)
+    article_id = client.get("/api/articles").json()[0]["id"]
+    response = client.post(f"/api/articles/{article_id}/summarize", headers={"Accept": "text/event-stream"})
+    events = _summary_events(response)
+    assert events[-1] == {"type": "error", "error": "Claude usage limit reached — try later"}
+    assert any(e.get("summary_html") == "<p>Readable part</p>" for e in events)
+    assert client.get(f"/api/articles/{article_id}").json()["llm_summary_html"] is None
+    assert client.app.state.summary_jobs == {}
+
+
+def test_summary_stream_concurrent_readers_share_generation(monkeypatch, tmp_path):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from app.api import articles
+    started = threading.Event()
+    release = threading.Event()
+    calls = []
+
+    def stream(text, count, publish, **kwargs):
+        calls.append(1)
+        publish("<p>First point</p>")
+        started.set()
+        assert release.wait(5)
+        return "<p>First point</p><p>Done</p>"
+
+    monkeypatch.setattr(articles, "summarize_stream", stream)
+    with _client_with_llm_enabled(tmp_path) as client, ThreadPoolExecutor() as pool:
+        article_id = client.get("/api/articles").json()[0]["id"]
+        def request():
+            return client.post(f"/api/articles/{article_id}/summarize", headers={"Accept": "text/event-stream"})
+        first = pool.submit(request)
+        assert started.wait(5)
+        second = pool.submit(request)
+        release.set()
+        assert _summary_events(first.result(5))[-1]["type"] == "done"
+        reply = second.result(5)
+        assert (reply.json()["summary_html"] if "application/json" in reply.headers["content-type"]
+                else _summary_events(reply)[-1]["summary_html"]) == "<p>First point</p><p>Done</p>"
+    assert calls == [1]
+
+
+def test_summary_stream_respects_disabled_llm(client):
+    article_id = client.get("/api/articles").json()[0]["id"]
+    assert client.post(f"/api/articles/{article_id}/summarize", headers={"Accept": "text/event-stream"}).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_summary_disconnect_keeps_worker_and_reconnects(monkeypatch, tmp_path):
+    import asyncio
+    import threading
+    from types import SimpleNamespace
+    from app.api import articles
+    started = threading.Event()
+    release = threading.Event()
+    calls = []
+
+    def stream(text, count, publish, **kwargs):
+        calls.append(1)
+        publish("<p>Readable partial</p>")
+        started.set()
+        assert release.wait(5)
+        return "<p>Complete</p>"
+
+    monkeypatch.setattr(articles, "summarize_stream", stream)
+    client = _client_with_llm_enabled(tmp_path)
+    article = client.get("/api/articles/1").json()
+    request = SimpleNamespace(app=client.app)
+    first = await articles._summary_response(request, article)
+    await first.body_iterator.__anext__()
+    assert await asyncio.to_thread(started.wait, 5)
+    await first.body_iterator.aclose()  # browser disconnected
+    job = client.app.state.summary_jobs[article["id"]]
+    second = await articles._summary_response(request, article)
+    assert client.app.state.summary_jobs[article["id"]] is job
+    release.set()
+    await asyncio.wait_for(job.task, 5)
+    data = "".join([event async for event in second.body_iterator])
+    assert '"type": "done"' in data
+    assert '"summary_html": "<p>Complete</p>"' in data
+    assert calls == [1]
+    assert client.get("/api/articles/1").json()["llm_summary_html"] == "<p>Complete</p>"

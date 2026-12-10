@@ -234,6 +234,47 @@ async function json<T>(res: Response): Promise<T> {
   return res.json()
 }
 
+export interface SummaryProgress {
+  html: string
+  pending: boolean
+  error: string | null
+}
+export const summaryProgressKey = (id: number) => ['summary-progress', id] as const
+
+async function streamSummary(id: number, onProgress: (html: string) => void) {
+  const res = await apiFetch(`/api/articles/${id}/summarize`, {
+    method: 'POST', headers: { Accept: 'text/event-stream' },
+  })
+  if (!res.ok || !res.headers.get('content-type')?.includes('text/event-stream')) {
+    return json<{ summary_html: string; llm_summary_at: string }>(res)
+  }
+  if (!res.body) throw new Error('Summary stream is unavailable. Try again.')
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  try {
+    while (true) {
+      const { value, done } = await reader.read()
+      buffer += decoder.decode(value, { stream: !done })
+      let end: number
+      while ((end = buffer.indexOf('\n\n')) >= 0) {
+        const frame = buffer.slice(0, end)
+        buffer = buffer.slice(end + 2)
+        const data = frame.split('\n').filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n')
+        if (!data) continue
+        const event = JSON.parse(data)
+        if (event.type === 'error') throw new Error(event.error)
+        if (event.type === 'progress') onProgress(event.summary_html)
+        if (event.type === 'done') return event as { summary_html: string; llm_summary_at: string }
+      }
+      if (done) throw new Error('Connection interrupted. Reconnect to finish the summary.')
+    }
+  } finally {
+    await reader.cancel().catch(() => {})
+    reader.releaseLock()
+  }
+}
+
 export const api = {
   // There is no login/logout call any more — signing in means visiting
   // any gated pengyaochen.com path and letting Apache's Google redirect
@@ -268,10 +309,7 @@ export const api = {
       json<{ is_starred: boolean }>(r),
     ),
 
-  summarize: (id: number) =>
-    apiFetch(`/api/articles/${id}/summarize`, { method: 'POST' }).then((r) =>
-      json<{ summary_html: string; llm_summary_at: string }>(r),
-    ),
+  summarize: streamSummary,
 
   /** `pending` is the question still being answered on the server, if any. */
   getChat: (id: number) =>

@@ -1,9 +1,14 @@
+import asyncio
+import json
+import logging
 import re
 import sqlite3
 import threading
 
+from collections.abc import Callable
+
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import JSONResponse, Response, StreamingResponse
 
 from app import store
 from app.api._common import AnonymousUserError, current_user_id, require_user_id
@@ -12,7 +17,7 @@ from app.ingest.hydrate import hydrate_article
 from app.ingest.textutil import plain_text_excerpt
 from app.chat import chat_turn
 from app.claude_cli import CLAUDE_SLOT, DEADLINE_S, ClaudeError
-from app.summarize import summarize_text
+from app.summarize import summarize_text, summarize_stream
 
 
 async def llm_status(request: Request) -> JSONResponse:
@@ -132,11 +137,82 @@ def _run_summarize(conn: sqlite3.Connection, article_id: int, content_html: str)
         if existing:
             return existing
         summary_html = summarize_text(text, len(text.split()), timeout=remaining)
-    llm_summary_at = store.save_summary(conn, article_id, summary_html)
-    return summary_html, llm_summary_at
+
+        llm_summary_at = store.save_summary(conn, article_id, summary_html)
+        return summary_html, llm_summary_at
 
 
-async def summarize(request: Request) -> JSONResponse:
+class SummaryJob:
+    def __init__(self) -> None:
+        self.html = ""
+        self.result: dict | None = None
+        self.error: str | None = None
+        self.done = False
+        self.task: asyncio.Task | None = None
+
+
+def _run_summary_stream(conn: sqlite3.Connection, article_id: int, content_html: str,
+                        publish: Callable[[str], None]) -> tuple[str, str]:
+    text = plain_text_excerpt(content_html, limit=None)
+    with CLAUDE_SLOT.acquire(DEADLINE_S) as remaining:
+        existing = store.get_summary(conn, article_id)
+        if existing:
+            return existing
+        html = summarize_stream(text, len(text.split()), publish, timeout=remaining)
+        return html, store.save_summary(conn, article_id, html)
+
+
+async def _summary_response(request: Request, article: dict) -> StreamingResponse:
+    # Process-local, like the shared Claude slot; completed results live in SQLite.
+    jobs = getattr(request.app.state, "summary_jobs", None)
+    if jobs is None:
+        jobs = request.app.state.summary_jobs = {}
+    article_id = article["id"]
+    job = jobs.get(article_id)
+    if job is None:
+        job = jobs[article_id] = SummaryJob()
+        loop = asyncio.get_running_loop()
+
+        async def generate():
+            try:
+                html, at = await run_off_thread(
+                    request.app.state.db_path, _run_summary_stream, article_id,
+                    article["content_html"],
+                    lambda html: loop.call_soon_threadsafe(setattr, job, "html", html),
+                )
+                job.result = {"summary_html": html, "llm_summary_at": at}
+            except Exception as exc:
+                logging.getLogger(__name__).exception("Summary generation failed")
+                job.error = _claude_error_message(exc) if isinstance(exc, ClaudeError) else "Couldn't create the summary. Try again."
+            finally:
+                job.done = True
+                jobs.pop(article_id, None)
+
+        job.task = asyncio.create_task(generate())
+
+    async def events():
+        previous = None
+        ticks = 0
+        while True:
+            if job.html != previous:
+                previous = job.html
+                yield "data: " + json.dumps({"type": "progress", "summary_html": job.html}) + "\n\n"
+            if job.done:
+                payload = ({"type": "error", "error": job.error} if job.error else
+                           {"type": "done", **job.result})
+                yield "data: " + json.dumps(payload) + "\n\n"
+                return
+            if ticks % 100 == 0:
+                yield ": keepalive\n\n"
+            ticks += 1
+            await asyncio.sleep(0.1)
+
+    return StreamingResponse(events(), media_type="text/event-stream", headers={
+        "Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no",
+    })
+
+
+async def summarize(request: Request) -> Response:
     """Adhoc, on-demand summary of one article's already-fetched text.
     Gated by the llm.enabled kill switch — the UI hides the button and
     this 404s while it's off, so `claude` is never invoked. Cached forever
@@ -155,6 +231,9 @@ async def summarize(request: Request) -> JSONResponse:
     article = await run_off_thread(request.app.state.db_path, store.get_article, user_id, article_id)
     if article is None:
         return JSONResponse({"error": "not found"}, status_code=404)
+
+    if "text/event-stream" in request.headers.get("accept", "") and not article["llm_summary_html"]:
+        return await _summary_response(request, article)
 
     if article["llm_summary_html"]:
         return JSONResponse(

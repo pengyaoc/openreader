@@ -1,11 +1,11 @@
-// Article chat (docs/superpowers/specs/2026-11-07-article-chat-design.md).
+// Shared article assistant: Summary streams alongside the existing Chat thread.
 // One thread per article per account; the server keeps it, this renders it.
 // Desktop: a column docked right of the article. ≤760px: a full-screen
 // overlay sized to the space above the iOS keyboard (visualViewport), so
 // the input always sits right on top of it.
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api, chatQueryKey } from '../api'
+import { api, chatQueryKey, type SummaryProgress } from '../api'
 import { CHAT_FULLSCREEN_QUERY } from '../chatLayout'
 import { Icon } from './Icon'
 
@@ -91,9 +91,20 @@ interface Props {
    *  primed the keyboard during the tap — see chatLayout.ts). */
   autoFocus: boolean
   onClose: () => void
+  tab: 'summary' | 'chat'
+  onTabChange: (tab: 'summary' | 'chat') => void
+  summaryHtml: string | null
+  summaryProgress?: SummaryProgress
+  onSummarize: () => void
+  chatEnabled: boolean
 }
 
-export function ChatPanel({ articleId, articleTitle, autoFocus, onClose }: Props) {
+export function ChatPanel({ articleId, articleTitle, autoFocus, onClose, tab, onTabChange,
+  summaryHtml, summaryProgress, onSummarize, chatEnabled }: Props) {
+  const panelId = useId()
+  const summary = summaryHtml || summaryProgress?.html || ''
+  const summaryBusy = summaryProgress?.pending ?? false
+  const tabsRef = useRef<HTMLDivElement>(null)
   const qc = useQueryClient()
   const fullscreen = useMediaQuery(CHAT_FULLSCREEN_QUERY)
   const coarse = useMediaQuery('(pointer: coarse)')
@@ -102,6 +113,7 @@ export function ChatPanel({ articleId, articleTitle, autoFocus, onClose }: Props
   const thread = useQuery({
     queryKey: chatQueryKey(articleId),
     queryFn: () => api.getChat(articleId),
+    enabled: chatEnabled,
     // While the server is still answering (this panel's request, or one
     // from before a remount or a dropped connection), poll until it lands.
     refetchInterval: (q) => (q.state.data?.pending ? 2500 : false),
@@ -165,8 +177,8 @@ export function ChatPanel({ articleId, articleTitle, autoFocus, onClose }: Props
   // Keep the newest message in view.
   useLayoutEffect(() => {
     const el = threadRef.current
-    if (el) el.scrollTop = el.scrollHeight
-  }, [messages.length, shownPending, error])
+    if (el && tab === 'chat') el.scrollTop = el.scrollHeight
+  }, [messages.length, shownPending, error, tab])
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     // Desktop: Enter sends, Shift+Enter breaks the line. Touch keyboards
@@ -178,10 +190,44 @@ export function ChatPanel({ articleId, articleTitle, autoFocus, onClose }: Props
   }
 
   useEffect(() => {
-    if (autoFocus) inputRef.current?.focus({ preventScroll: true })
-    // Once, on open.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    if (autoFocus && tab === 'chat') inputRef.current?.focus({ preventScroll: true })
+  }, [autoFocus, tab])
+
+  useEffect(() => {
+    const trigger = document.activeElement as HTMLElement | null
+    return () => { if (trigger?.isConnected) trigger.focus({ preventScroll: true }) }
   }, [])
+
+  useEffect(() => {
+    if (tab === 'summary' || !autoFocus) {
+      const target = fullscreen
+        ? tabsRef.current?.querySelector<HTMLElement>('[aria-selected="true"]')
+        : panelRef.current?.querySelector<HTMLElement>('.chat-panel__thread:not([hidden])')
+      target?.focus({ preventScroll: true })
+    }
+  }, [tab, autoFocus, fullscreen])
+
+  // Fullscreen assistant owns keyboard navigation until Done/Escape closes it.
+  useEffect(() => {
+    const panel = panelRef.current
+    if (!fullscreen || !panel) return
+    const trap = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Tab') return
+      const controls = [...panel.querySelectorAll<HTMLElement>('button:not(:disabled), textarea, [tabindex="0"]')]
+        .filter(el => el.getClientRects().length > 0)
+      const first = controls[0]
+      const last = controls[controls.length - 1]
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault()
+        last?.focus()
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault()
+        first?.focus()
+      }
+    }
+    panel.addEventListener('keydown', trap)
+    return () => panel.removeEventListener('keydown', trap)
+  }, [fullscreen])
 
   // Full screen: a drag anywhere on the chat moves only the conversation.
   // Left alone, iOS hands a drag the thread can't take (it's at its top or
@@ -243,9 +289,12 @@ export function ChatPanel({ articleId, articleTitle, autoFocus, onClose }: Props
   return (
     <aside
       ref={panelRef}
+      id={`reader-assistant-${articleId}`}
       className={`chat-panel ${fullscreen ? 'chat-panel--full' : ''} ${keyboardUp ? 'chat-panel--keyboard' : ''}`}
       style={panelStyle}
-      aria-label="Ask about this article"
+      role={fullscreen ? 'dialog' : undefined}
+      aria-modal={fullscreen ? true : undefined}
+      aria-label="Article assistant"
     >
       <div className="chat-panel__head">
         {fullscreen && (
@@ -253,9 +302,28 @@ export function ChatPanel({ articleId, articleTitle, autoFocus, onClose }: Props
             Done
           </button>
         )}
-        <span className="chat-panel__title">{fullscreen ? articleTitle : 'Ask about this article'}</span>
+        {fullscreen && <span className="chat-panel__title">{articleTitle}</span>}
+        {fullscreen && (
+          <div className="assistant-tabs" role="tablist" aria-label="Article assistance" ref={tabsRef}>
+            {(['summary', 'chat'] as const).filter(t => t !== 'chat' || chatEnabled).map(t => (
+              <button key={t} id={`${panelId}-${t}-tab`} role="tab"
+                aria-selected={tab === t} aria-controls={`${panelId}-${t}`} tabIndex={tab === t ? 0 : -1}
+                onClick={() => { if (tab !== t) onTabChange(t) }}
+                onKeyDown={e => {
+                  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key) || !chatEnabled) return
+                  e.preventDefault()
+                  const next = e.key === 'Home' ? 'summary' : e.key === 'End' ? 'chat' : t === 'summary' ? 'chat' : 'summary'
+                  onTabChange(next)
+                  tabsRef.current?.querySelector<HTMLButtonElement>(`[id="${panelId}-${next}-tab"]`)?.focus()
+                }}>
+                <Icon name={t === 'summary' ? 'sparkles' : 'chat'} size={16} />
+                {t === 'summary' ? 'Summary' : 'Chat'}
+              </button>
+            ))}
+          </div>
+        )}
         <div className="chat-panel__head-actions">
-          {messages.length > 0 && (
+          {tab === 'chat' && messages.length > 0 && (
             <button
               className="chat-panel__link"
               disabled={clear.isPending || busy}
@@ -267,14 +335,41 @@ export function ChatPanel({ articleId, articleTitle, autoFocus, onClose }: Props
             </button>
           )}
           {!fullscreen && (
-            <button className="icon-btn" onClick={onClose} title="Close chat (c)" aria-label="Close chat">
+            <button className="icon-btn" onClick={onClose} title="Close panel (Esc)" aria-label="Close assistant">
               <Icon name="close" />
             </button>
           )}
         </div>
       </div>
 
-      <div className="chat-panel__thread" ref={threadRef}>
+      <div className="chat-panel__thread summary-panel" hidden={tab !== 'summary'}
+        id={`${panelId}-summary`} role={fullscreen ? 'tabpanel' : 'region'}
+        aria-labelledby={fullscreen ? `${panelId}-summary-tab` : undefined}
+        aria-label={fullscreen ? undefined : 'AI summary'} tabIndex={0}>
+        <div className="summary-panel__label">AI summary · Based on this article</div>
+        {summary && <div className="reader-body chat-msg--answer" dangerouslySetInnerHTML={{ __html: summary }} />}
+        {(summaryBusy || (!summary && !summaryProgress?.error)) && (
+          <div className="chat-panel__status" role="status"><span className="spinner" />
+            {summary ? 'Writing summary…' : 'Preparing summary…'}
+          </div>
+        )}
+        {summaryProgress?.error && !summaryHtml && (
+          <div className="chat-panel__error" role="alert">
+            {summaryProgress.error}
+            <button className="chat-panel__link" onClick={onSummarize}>Retry summary</button>
+          </div>
+        )}
+        {summary && !summaryBusy && !summaryProgress?.error && chatEnabled && (
+          <button className="summary-panel__followup" onClick={() => onTabChange('chat')}>
+            Ask a follow-up <Icon name="chevronRight" size={16} />
+          </button>
+        )}
+      </div>
+
+      <div className="chat-panel__thread" ref={threadRef} hidden={tab !== 'chat'}
+        id={`${panelId}-chat`} role={fullscreen ? 'tabpanel' : 'region'}
+        aria-labelledby={fullscreen ? `${panelId}-chat-tab` : undefined}
+        aria-label={fullscreen ? undefined : 'Article chat'} tabIndex={0}>
         {thread.isLoading ? (
           <div className="chat-panel__status">Loading…</div>
         ) : thread.isError ? (
@@ -323,6 +418,7 @@ export function ChatPanel({ articleId, articleTitle, autoFocus, onClose }: Props
 
       <form
         className="chat-panel__composer"
+        hidden={tab !== 'chat'}
         onSubmit={(e) => {
           e.preventDefault()
           ask(draft)

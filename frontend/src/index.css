@@ -2332,7 +2332,8 @@ html:has(.reader-overlay) {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 12px var(--chat-gutter);
+  padding: 0 var(--chat-gutter);
+  min-height: 48px;
   border-bottom: 1px solid var(--line);
   font-size: 14px;
   color: var(--ink-dim);
@@ -2345,6 +2346,7 @@ html:has(.reader-overlay) {
   white-space: nowrap;
 }
 .chat-panel__head-actions {
+  margin-left: auto;
   flex-shrink: 0;
   display: flex;
   align-items: center;
@@ -2575,7 +2577,8 @@ html:has(.reader-overlay) {
   }
   .chat-panel--full .chat-panel__head {
     /* Below the status bar / camera island. */
-    padding: calc(env(safe-area-inset-top) + 8px) 14px 10px;
+    padding: calc(env(safe-area-inset-top) + 8px) 14px 0;
+    flex-wrap: wrap;
     font-size: 15px;
   }
   .chat-panel--full .chat-panel__title {
@@ -2679,4 +2682,75 @@ html:has(.reader-overlay) {
     animation: none;
     transition: none;
   }
+}
+
+/* One assistant surface; hidden panes stay mounted to retain drafts and scroll. */
+.chat-panel__thread[hidden],
+.chat-panel__composer[hidden] {
+  display: none;
+}
+.assistant-tabs {
+  display: flex;
+  align-self: stretch;
+  flex: 1;
+  gap: 20px;
+}
+.chat-panel--full .assistant-tabs {
+  order: 4;
+  flex-basis: 100%;
+}
+.assistant-tabs button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 48px;
+  padding: 0 2px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--ink-dim);
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+.assistant-tabs button[aria-selected='true'] {
+  border-bottom-color: var(--amber);
+  color: var(--amber-dim);
+}
+.assistant-tabs button:focus-visible,
+.summary-panel__followup:focus-visible {
+  outline: 2px solid var(--amber-dim);
+  outline-offset: -2px;
+}
+.summary-panel {
+  display: block;
+  padding-bottom: calc(24px + env(safe-area-inset-bottom));
+}
+.summary-panel__label {
+  margin-bottom: 20px;
+  color: var(--ink-faint);
+  font-size: 13px;
+}
+.summary-panel .chat-panel__status,
+.summary-panel .chat-panel__error {
+  margin-top: 24px;
+}
+.summary-panel .chat-panel__error button {
+  display: block;
+  margin-top: 12px;
+}
+.summary-panel__followup {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 28px;
+  padding: 12px 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+  width: 100%;
+  background: none;
+  color: var(--amber-dim);
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
 }

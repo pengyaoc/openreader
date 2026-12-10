@@ -63,7 +63,8 @@ subscription you're replacing.
   on manual trigger, generated once and cached forever per article.
 - **Article chat** — a 💬 button in the reader (or `c`) opens a chat about
   the open article: a side panel on desktop, a bottom sheet on phones.
-  Multi-turn, one conversation per article per account, and it's still
+  Shares a Summary/Chat sidebar with progressively streamed AI summaries,
+  keeping the article visible on desktop. Multi-turn, one conversation per article per account, and it's still
   there when you come back. Answers come from the article first; anything
   from general knowledge is marked "Beyond the article". Same Claude CLI
   and subscription as Summarize; the CLI keeps the conversation, and only

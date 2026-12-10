@@ -8,14 +8,12 @@ import {
   type RefObject,
   type WheelEvent as ReactWheelEvent,
 } from 'react'
-import { useQuery } from '@tanstack/react-query'
-import { API_BASE, api, chatQueryKey, type Article, type ArticleListItem } from '../api'
+import { skipToken, useQuery } from '@tanstack/react-query'
+import { API_BASE, api, chatQueryKey, summaryProgressKey, type SummaryProgress, type Article, type ArticleListItem } from '../api'
 import { useSwipeNav } from '../useSwipeNav'
 import { ChatPanel } from './ChatPanel'
 import { CHAT_FULLSCREEN_QUERY, primeKeyboard } from '../chatLayout'
 import { Icon } from './Icon'
-
-type ViewMode = 'full' | 'summary'
 
 interface Props {
   article: Article
@@ -24,7 +22,6 @@ interface Props {
   onToggleStar: () => void
   onToggleRead: () => void
   onSummarize: () => void
-  summarizing: boolean
   llmEnabled: boolean
   /** Article chat available: LLM on and a signed-in account. */
   chatEnabled: boolean
@@ -114,7 +111,6 @@ export function ArticleReader({
   onToggleStar,
   onToggleRead,
   onSummarize,
-  summarizing,
   llmEnabled,
   chatEnabled,
   onPrev,
@@ -124,9 +120,19 @@ export function ArticleReader({
   prevItem,
   nextItem,
 }: Props) {
-  // The chat panel belongs to the article it was opened on: moving to
+  // The assistant belongs to the article it was opened on: moving to
   // another article closes it.
   const [chatOpen, setChatOpen] = useState(false)
+  const [panelTab, setPanelTab] = useState<'summary' | 'chat'>('chat')
+  const summaryProgress = useQuery<SummaryProgress>({ queryKey: summaryProgressKey(article.id), queryFn: skipToken })
+  const summarizing = summaryProgress.data?.pending ?? false
+  const openSummary = () => {
+    if (loading) return
+    setPanelTab('summary')
+    setChatFocus(false)
+    setChatOpen(true)
+    if (!article.llm_summary_html && !summarizing && !summaryProgress.data?.error) onSummarize()
+  }
   const chatOpenRef = useRef(chatOpen)
   chatOpenRef.current = chatOpen
   const [chatFor, setChatFor] = useState(article.id)
@@ -147,13 +153,14 @@ export function ArticleReader({
   // would cover half of an existing one.
   const [chatFocus, setChatFocus] = useState(false)
   const toggleChat = () => {
-    if (chatOpenRef.current) {
+    if (chatOpenRef.current && panelTab === 'chat') {
       setChatOpen(false)
       return
     }
     const fullscreen = window.matchMedia(CHAT_FULLSCREEN_QUERY).matches
     const focus = !fullscreen || !hasChat
     if (focus && fullscreen) primeKeyboard()
+    setPanelTab('chat')
     setChatFocus(focus)
     setChatOpen(true)
   }
@@ -238,13 +245,10 @@ export function ArticleReader({
   useReadingProgress(scrollRef, progressRef)
   const titleRef = useRef<HTMLHeadingElement>(null)
   const titleId = useId()
-  const [viewMode, setViewMode] = useState<ViewMode>('full')
-  // ArticleReader stays mounted across prev/next, and Full/Summary toggles
-  // within the same article, so the scroll container otherwise keeps
-  // whatever scrollTop it was left at. Reset on either changing.
+  // Opening AI assistance never changes the article's reading position.
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: 0 })
-  }, [article.id, viewMode])
+  }, [article.id])
   // The background is made `inert` while this overlay is open (App.tsx), so
   // without an explicit focus move here VO/keyboard focus is left stranded
   // on the now-inert article row. Focus lands on the *title*, not the
@@ -256,27 +260,6 @@ export function ArticleReader({
   useEffect(() => {
     titleRef.current?.focus()
   }, [article.id])
-  // The article whose Summarize button was pressed, so its summary can be
-  // shown the moment it arrives (via the query-cache patch in App.tsx)
-  // rather than needing a second click. Keyed to the request, not to the
-  // summary appearing: a cached summary also "appears" when the full
-  // article loads in after opening from the list (whose rows don't carry
-  // it), and that one must not replace the article (fixed 2026-11-30).
-  const summaryRequestedFor = useRef<number | null>(null)
-
-  // Always land on the full view when switching articles — a summary
-  // toggled on for the previous article shouldn't carry over.
-  useEffect(() => {
-    setViewMode('full')
-  }, [article.id])
-
-  useEffect(() => {
-    if (article.llm_summary_html && summaryRequestedFor.current === article.id) {
-      summaryRequestedFor.current = null
-      setViewMode('summary')
-    }
-  }, [article.id, article.llm_summary_html])
-
   return (
     <div className="reader-overlay" role="dialog" aria-modal="true" aria-labelledby={titleId}>
       <div className="reader-bar">
@@ -292,36 +275,27 @@ export function ArticleReader({
         <div className="reader-bar__right">
           {llmEnabled && (
             <button
-              className={`icon-btn ${summarizing ? 'icon-btn--busy' : ''} ${
-                viewMode === 'summary' ? 'active' : ''
-              }`}
-              onClick={() => {
-                if (!article.llm_summary_html) {
-                  summaryRequestedFor.current = article.id
-                  onSummarize()
-                } else setViewMode((m) => (m === 'summary' ? 'full' : 'summary'))
-              }}
-              disabled={summarizing}
-              title={
-                summarizing
-                  ? 'Summarizing…'
-                  : viewMode === 'summary'
-                    ? 'Show full article'
-                    : 'Summarize'
-              }
-              aria-label={viewMode === 'summary' ? 'Show full article' : 'Summarize with AI'}
-              aria-pressed={viewMode === 'summary'}
+              className={`icon-btn ${summarizing ? 'icon-btn--busy' : ''} ${chatOpen && panelTab === 'summary' ? 'active' : ''}`}
+              onClick={() => chatOpen && panelTab === 'summary' ? setChatOpen(false) : openSummary()}
+              disabled={loading}
+              title={chatOpen && panelTab === 'summary' ? 'Close summary' : 'Show AI summary'}
+              aria-label="AI summary"
+              aria-controls={`reader-assistant-${article.id}`}
+              aria-expanded={chatOpen && panelTab === 'summary'}
+              aria-pressed={chatOpen && panelTab === 'summary'}
             >
               {summarizing ? <span className="spinner" /> : <Icon name="sparkles" />}
             </button>
           )}
           {chatEnabled && (
             <button
-              className={`icon-btn chat-toggle ${chatOpen ? 'active' : ''}`}
+              className={`icon-btn chat-toggle ${chatOpen && panelTab === 'chat' ? 'active' : ''}`}
               onClick={toggleChat}
-              title={chatOpen ? 'Close chat (c)' : 'Ask about this article (c)'}
-              aria-pressed={chatOpen}
+              title={chatOpen && panelTab === 'chat' ? 'Close chat (c)' : 'Ask about this article (c)'}
+              aria-pressed={chatOpen && panelTab === 'chat'}
               aria-label="Ask about this article"
+              aria-controls={`reader-assistant-${article.id}`}
+              aria-expanded={chatOpen && panelTab === 'chat'}
             >
               <Icon name="chat" />
               {hasChat && !chatOpen && <span className="chat-toggle__dot" aria-label="has conversation" />}
@@ -415,22 +389,6 @@ export function ArticleReader({
                   <div className="reader-skeleton__line" style={{ width: '92%' }} />
                   <div className="reader-skeleton__line" style={{ width: '60%' }} />
                 </div>
-              ) : viewMode === 'summary' && article.llm_summary_html ? (
-                <>
-                  {/* Without this the summary sat under the author's byline
-                      as if it were their text. */}
-                  <div className="summary-label">
-                    <Icon name="sparkles" size={15} />
-                    <span>AI summary</span>
-                    <button className="summary-label__full" onClick={() => setViewMode('full')}>
-                      Read full article
-                    </button>
-                  </div>
-                  <div
-                    className="reader-body"
-                    dangerouslySetInnerHTML={{ __html: article.llm_summary_html }}
-                  />
-                </>
               ) : (
                 <div
                   className="reader-body"
@@ -464,7 +422,17 @@ export function ArticleReader({
       </div>
       {chatOpen && (
         <ChatPanel
+          key={article.id}
           articleId={article.id}
+          tab={panelTab}
+          onTabChange={(tab) => {
+            if (tab === 'summary') openSummary()
+            else { setPanelTab('chat'); setChatFocus(false) }
+          }}
+          summaryHtml={article.llm_summary_html}
+          summaryProgress={summaryProgress.data}
+          onSummarize={onSummarize}
+          chatEnabled={chatEnabled}
           articleTitle={article.title}
           autoFocus={chatFocus}
           onClose={() => setChatOpen(false)}

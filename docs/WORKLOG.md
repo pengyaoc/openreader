@@ -3657,3 +3657,44 @@ length of its paragraphs, so those blocks boosted the outer wrapper's score.
   with local fixture content in Orca at 1440px and 390px; computed font,
   size, leading and paragraph margins match, the composer stays in view,
   and there is no horizontal overflow. No live AI requests were made.
+
+
+## 2026-12-09 — Shared Summary/Chat sidebar and streamed summaries
+
+- The sparkle button opens Summary in the same sidebar as Chat. Switching
+  tabs keeps each pane mounted, retaining chat drafts and scroll positions.
+  The article remains visible and its reading position is preserved. Phones
+  use the existing viewport-sized assistant overlay without opening the keyboard
+  for Summary. Tabs support arrow/Home/End keys and explicit focus management.
+- Summary POST requests accepting `text/event-stream` now receive sanitized
+  HTML snapshots as complete paragraphs/list items arrive, followed by a final
+  saved result or an error. Cached summaries and legacy JSON callers keep the
+  existing response format. No schema/database changes are needed.
+- Claude uses `stream-json --verbose --include-partial-messages` for this path,
+  without JSON schema wrapping, retaining the subscription login, API-key
+  scrubbing, disabled tools/MCP/settings, shared one-process slot and deadline.
+  Timeout and parser failures kill/reap the process group. No partial result is
+  persisted as a completed summary.
+- Generation belongs to a server task rather than the HTTP connection. Closing
+  a panel does not cancel generation; reconnecting to the same article shares
+  the job and gets its current snapshot. Partial output survives errors in the
+  client; Retry attaches to active work or restarts failed work. SSE heartbeats
+  keep idle connections alive; proxies must allow streaming without buffering.
+- Validation: backend tests cover safe block streaming, model errors, timeout
+  cleanup, persistence/cache reuse, concurrent clients and disconnect/reconnect.
+  Local browser checks use the real App with controlled SSE fixtures for early
+  content, tab/draft/scroll retention, errors, retry and cached reopen at desktop
+  and phone sizes. No live Claude requests were made during verification.
+
+- Header refinement: removed the desktop “Article assistant” heading and put
+  Summary/Chat tabs, New chat and Close on one row, giving the content the
+  space previously occupied by a separate title bar. Phones retain the
+  article title and Done above the tabs for navigation context.
+
+- Navigation refinement: desktop uses the existing icon-only toolbar buttons
+  to open, switch and close Summary/Chat. Sidebar tabs render only on mobile;
+  desktop content regions retain accessible names and toolbar expansion state.
+
+- Release validation: all 420 backend tests, the production frontend build
+  and frontend lint pass. Desktop has icon-only toolbar controls with no
+  sidebar tabs; the phone panel retains Summary/Chat tabs.
