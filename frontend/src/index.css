@@ -44,6 +44,9 @@
   --font-ui: 'Archivo Variable', 'Noto Sans SC', 'PingFang SC', -apple-system, sans-serif;
   --font-read: 'Hanken Grotesk Variable', 'Noto Sans SC', 'PingFang SC', -apple-system, sans-serif;
   --font-mono: 'JetBrains Mono', 'Noto Sans SC', 'PingFang SC', ui-monospace, monospace;
+  --read-size: 19px;
+  --read-leading: 1.66;
+  --read-paragraph-gap: 22px;
 
   --radius: 6px;
   /* One height (border included) for the list header and the reader's
@@ -1201,8 +1204,8 @@ html:has(.reader-overlay) {
 
 .reader-body {
   font-family: var(--font-read);
-  font-size: 19px;
-  line-height: 1.66;
+  font-size: var(--read-size);
+  line-height: var(--read-leading);
   color: var(--ink);
   /* Pairs with .reader-scroll's overflow-x: hidden — without this, an
      unbroken long string (a raw URL used as visible link text, a run-on
@@ -1238,7 +1241,7 @@ html:has(.reader-overlay) {
 }
 
 .reader-body p {
-  margin: 0 0 22px;
+  margin: 0 0 var(--read-paragraph-gap);
 }
 
 .reader-body img {
@@ -1350,7 +1353,7 @@ html:has(.reader-overlay) {
 
 .reader-body ul,
 .reader-body ol {
-  margin: 0 0 22px;
+  margin: 0 0 var(--read-paragraph-gap);
   padding-left: 22px;
 }
 .reader-body li {
@@ -2213,8 +2216,8 @@ html:has(.reader-overlay) {
     font-size: 26px;
   }
 
-  .reader-body {
-    font-size: 17px;
+  :root {
+    --read-size: 17px;
   }
 
 
@@ -2285,7 +2288,7 @@ html:has(.reader-overlay) {
    covered), on the article's own background. ≤760px: a full-screen
    overlay, sized to the space above the keyboard from ChatPanel.tsx
    (visualViewport). Answers use the article's reading font and size;
-   questions the same size in the UI font. */
+   questions and composer share the same reading typography. */
 
 .reader-main {
   flex: 1;
@@ -2312,7 +2315,8 @@ html:has(.reader-overlay) {
 .chat-panel {
   /* Wide enough for article-size text; narrower on small laptop screens
      so the article keeps its room. */
-  width: clamp(340px, 32vw, 440px);
+  width: clamp(340px, 34vw, 480px);
+  --chat-gutter: 24px;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
@@ -2328,7 +2332,7 @@ html:has(.reader-overlay) {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 10px 12px 10px 16px;
+  padding: 12px var(--chat-gutter);
   border-bottom: 1px solid var(--line);
   font-size: 14px;
   color: var(--ink-dim);
@@ -2342,8 +2346,6 @@ html:has(.reader-overlay) {
 }
 .chat-panel__head-actions {
   flex-shrink: 0;
-}
-.chat-panel__head-actions {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -2367,10 +2369,10 @@ html:has(.reader-overlay) {
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 20px 18px;
+  padding: 24px var(--chat-gutter);
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 24px;
 }
 
 .chat-msg--user {
@@ -2383,20 +2385,17 @@ html:has(.reader-overlay) {
   /* Same face, size and leading as the article and the answers
      (.reader-body), so the whole thread reads as one text. */
   font-family: var(--font-read);
-  font-size: 19px;
-  line-height: 1.66;
+  font-size: var(--read-size);
+  line-height: var(--read-leading);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-/* Answers reuse .reader-body typography at a chat-sized scale. */
+/* Keep article and answer typography, including paragraph spacing, identical. */
 .chat-msg--answer.reader-body {
   /* Font, size and line height come from .reader-body, as in the article. */
   align-self: stretch;
   max-width: none;
   margin: 0;
-}
-.chat-msg--answer.reader-body p {
-  margin: 0 0 0.75em;
 }
 .chat-msg--answer.reader-body > :last-child {
   margin-bottom: 0;
@@ -2410,6 +2409,9 @@ html:has(.reader-overlay) {
   background: var(--bg-hover);
   border-radius: 10px;
   padding: 12px 14px;
+}
+.chat-msg--answer .beyond > :last-child {
+  margin-bottom: 0;
 }
 .chat-msg--answer .beyond b:first-child {
   display: block;
@@ -2444,6 +2446,12 @@ html:has(.reader-overlay) {
   align-items: flex-start;
   gap: 8px;
 }
+.chat-panel__intro {
+  margin: 0 0 8px;
+  color: var(--ink-dim);
+  font-family: var(--font-read);
+  font-size: var(--read-size);
+}
 .chat-panel__starter {
   background: none;
   border: 1px solid var(--line-strong);
@@ -2464,15 +2472,16 @@ html:has(.reader-overlay) {
   display: flex;
   align-items: flex-end;
   gap: 8px;
-  margin: 10px 12px 12px;
-  padding: 6px 6px 6px 14px;
+  margin: 8px var(--chat-gutter) 20px;
+  padding: 8px 8px 8px 16px;
   border: 1px solid var(--line-strong);
-  border-radius: 20px;
+  border-radius: 16px;
   background: var(--bg-overlay);
   flex-shrink: 0;
 }
 .chat-panel__composer:focus-within {
   border-color: var(--amber-dim);
+  box-shadow: 0 0 0 3px var(--amber-wash);
 }
 .chat-panel__input {
   flex: 1;
@@ -2486,17 +2495,17 @@ html:has(.reader-overlay) {
   /* What you type here becomes a question bubble: same reading face. */
   font-family: var(--font-read);
   /* At least 16px, or iOS zooms the page when the field takes focus. */
-  font-size: 17px;
-  line-height: 1.4;
+  font-size: var(--read-size);
+  line-height: var(--read-leading);
   padding: 5px 0;
   max-height: 120px;
   field-sizing: content;
 }
 .chat-panel__send {
   flex-shrink: 0;
-  width: 32px;
-  height: 32px;
-  border-radius: 50%;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
   border: none;
   background: var(--amber);
   color: var(--bg);
@@ -2508,8 +2517,21 @@ html:has(.reader-overlay) {
   cursor: pointer;
 }
 .chat-panel__send:disabled {
-  opacity: 0.4;
+  background: var(--bg-hover);
+  color: var(--ink-faint);
   cursor: default;
+}
+.chat-panel__send:not(:disabled):hover {
+  background: var(--amber-dim);
+}
+.chat-panel__send:focus-visible,
+.chat-panel__starter:focus-visible {
+  outline: 2px solid var(--amber-dim);
+  outline-offset: 3px;
+}
+.chat-panel__send .spinner {
+  border-color: var(--line-strong);
+  border-top-color: currentColor;
 }
 
 .chat-panel__done {
@@ -2526,13 +2548,10 @@ html:has(.reader-overlay) {
 }
 
 @media (max-width: 760px) {
-  .chat-msg--user {
-    font-size: 17px;
-  }
-
   /* top/height are set inline from visualViewport: the panel is exactly
      the visible area, so the input sits on the keyboard. */
   .chat-panel--full {
+    --chat-gutter: 20px;
     position: fixed;
     left: 0;
     right: 0;

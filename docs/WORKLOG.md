@@ -3641,3 +3641,19 @@ length of its paragraphs, so those blocks boosted the outer wrapper's score.
   article sections and nine images and dropped the surrounding controls
   and recommendations. Existing cached bodies require re-extraction to
   pick up the change.
+
+## 2026-12-09 — Align article chat with reader typography
+
+- Article text, chat questions, answers and the composer now share reading
+  size and leading tokens (19px / 1.66 desktop, 17px / 1.66 mobile).
+  Removed the tighter chat paragraph override so answers use the same
+  22px paragraph spacing as the article.
+- Widened the desktop sidebar to at most 480px, added consistent 24px
+  gutters, and aligned the header, answer text and composer edges.
+- Replaced text-glyph send/close controls with shared SVG icons; the
+  composer has a larger send target, clearer disabled and focus states,
+  an accessible input label, and a desktop Enter shortcut tooltip.
+- Validation: production build and lint pass. Inspected the real ChatPanel
+  with local fixture content in Orca at 1440px and 390px; computed font,
+  size, leading and paragraph margins match, the composer stays in view,
+  and there is no horizontal overflow. No live AI requests were made.

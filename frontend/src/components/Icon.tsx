@@ -5,6 +5,7 @@
 
 const PATHS = {
   back: <path d="M19 12H5M11 18l-6-6 6-6" />,
+  arrowUp: <path d="M12 19V5M6 11l6-6 6 6" />,
   sparkles: (
     <>
       <path d="M11 3.5l1.8 4.7 4.7 1.8-4.7 1.8L11 16.5l-1.8-4.7L4.5 10l4.7-1.8z" />

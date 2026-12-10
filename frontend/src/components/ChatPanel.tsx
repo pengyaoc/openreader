@@ -7,6 +7,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, chatQueryKey } from '../api'
 import { CHAT_FULLSCREEN_QUERY } from '../chatLayout'
+import { Icon } from './Icon'
 
 const STARTERS = ["What's the main argument?", 'What evidence does it give?', "What's left unsaid?"]
 const MAX_QUESTION = 2000
@@ -267,7 +268,7 @@ export function ChatPanel({ articleId, articleTitle, autoFocus, onClose }: Props
           )}
           {!fullscreen && (
             <button className="icon-btn" onClick={onClose} title="Close chat (c)" aria-label="Close chat">
-              ✕
+              <Icon name="close" />
             </button>
           )}
         </div>
@@ -280,8 +281,9 @@ export function ChatPanel({ articleId, articleTitle, autoFocus, onClose }: Props
           <div className="chat-panel__error">Couldn't load this conversation.</div>
         ) : empty ? (
           <div className="chat-panel__starters">
+            <p className="chat-panel__intro">Explore this article</p>
             {STARTERS.map((s) => (
-              <button key={s} className="chat-panel__starter" onClick={() => ask(s)}>
+              <button key={s} className="chat-panel__starter" disabled={busy || clear.isPending} onClick={() => ask(s)}>
                 {s}
               </button>
             ))}
@@ -333,17 +335,18 @@ export function ChatPanel({ articleId, articleTitle, autoFocus, onClose }: Props
           value={draft}
           maxLength={MAX_QUESTION}
           placeholder={messages.length ? 'Ask a follow-up…' : 'Ask about this article…'}
+          aria-label={messages.length ? 'Ask a follow-up' : 'Ask about this article'}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={onKeyDown}
         />
         <button
           type="submit"
           className="chat-panel__send"
-          disabled={busy || !draft.trim()}
+          disabled={busy || clear.isPending || !draft.trim()}
           aria-label="Send"
-          title="Send"
+          title={coarse ? 'Send message' : 'Send message (Enter)'}
         >
-          {busy ? <span className="spinner" /> : '↑'}
+          {busy ? <span className="spinner" /> : <Icon name="arrowUp" size={20} />}
         </button>
       </form>
     </aside>
