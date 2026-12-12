@@ -3740,3 +3740,27 @@ length of its paragraphs, so those blocks boosted the outer wrapper's score.
 - Mobile Chat and Summary allow native bounce on a new swipe at the end
   of the pane. CSS keeps overscroll inside the panel, and touch drags on
   the header and composer chrome still cannot pan the viewport.
+
+
+## 2026-12-12 — Open-internet web search in article chat via Tavily
+
+- Added an optional, minimal MCP stdio server (`backend/app/tavily_mcp.py`)
+  backed by Tavily's REST API (`POST https://api.tavily.com/search`) using the
+  existing `httpx` dependency (no extra packages or Node processes on the 1GB
+  VM). Exposes one read-only `web_search` tool (`mcp__tavily__web_search`) with
+  `search_depth="basic"`, bounded results (1–5), and 15s timeout.
+- Controlled by `READER_TAVILY_API_KEY` (with fallback to `TAVILY_API_KEY`) in
+  `app/settings.py` (env-only, never `feeds.yaml`). When configured, article
+  chat creates a temporary mode-0600 `--mcp-config` file (unlinked on exit, key
+  never in `argv`) and passes `--allowedTools mcp__tavily__web_search` while
+  keeping `--tools ""`, `--strict-mcp-config`, `--setting-sources ""`, and
+  subscription auth intact. Summarize never gets web search or the Tavily key.
+- Claude decides automatically when to call `web_search`; web-sourced context
+  stays inside `<section class="beyond"><h4>Beyond the article</h4>...</section>`
+  with inline `<a href="https://...">` citations. `sanitize_chat_html` now
+  allows `http`/`https` links only (`url_relative="deny"`, `target="_blank"`,
+  `rel="noopener noreferrer"`).
+- `stream_html` detects `tool_use` blocks to emit a `searching` status over SSE
+  (and `pending_status` on thread polling) so the chat panel displays
+  "Searching the web…", and resets pre-tool text before the final answer turn.
+- `/api/llm-status` now also reports `"web_search": true|false`.

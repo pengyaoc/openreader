@@ -12,7 +12,7 @@ from collections.abc import Callable
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
 
-from app import store
+from app import settings, store
 from app.api._common import AnonymousUserError, current_user_id, require_user_id
 from app.db import run_off_thread
 from app.ingest.hydrate import hydrate_article, needs_full_text
@@ -23,10 +23,12 @@ from app.summarize import summarize_text, summarize_stream
 
 
 async def llm_status(request: Request) -> JSONResponse:
-    """Whether the reader's one LLM feature (Summarize) is usable —
-    read by the frontend to hide the button entirely rather than showing
-    one that would just 404 on click."""
-    return JSONResponse({"enabled": request.app.state.config.llm.enabled})
+    """Whether LLM features (Summarize and article chat) are usable, and
+    whether Tavily web search is configured for chat."""
+    return JSONResponse({
+        "enabled": request.app.state.config.llm.enabled,
+        "web_search": bool(settings.TAVILY_API_KEY),
+    })
 
 
 def _parse_int(raw: str | None, default: int, *, minimum: int, maximum: int | None = None) -> int:
@@ -151,6 +153,7 @@ def _run_summarize(conn: sqlite3.Connection, article_id: int, content_html: str)
 class GenerationJob:
     def __init__(self) -> None:
         self.html = ""
+        self.status: str | None = None
         self.result: dict | None = None
         self.error: str | None = None
         self.done = False
@@ -204,11 +207,17 @@ def _generation_response(
 ) -> StreamingResponse:
     async def events():
         previous = None
+        previous_status = None
         ticks = 0
         while True:
-            if job.html != previous:
+            if job.html != previous or job.status != previous_status:
+                status_changed = job.status != previous_status
                 previous = job.html
-                yield "data: " + json.dumps({"type": "progress", progress_key: job.html}) + "\n\n"
+                previous_status = job.status
+                event: dict = {"type": "progress", progress_key: job.html}
+                if status_changed or job.status is not None:
+                    event["status"] = job.status
+                yield "data: " + json.dumps(event) + "\n\n"
             if job.done:
                 payload = ({"type": "error", "error": job.error} if job.error is not None else
                            {"type": "done", **job.result})
@@ -338,6 +347,11 @@ class ChatInFlight:
             failure = self._failures.get(key)
             return question, job.html if job else "", failure[1] if failure else None
 
+    def status(self, user_id: int, article_id: int) -> str | None:
+        with self._lock:
+            _, job = self._questions.get((user_id, article_id), (None, None))
+            return job.status if job else None
+
 
 def _claude_error_message(exc: ClaudeError) -> str:
     text = str(exc)
@@ -346,13 +360,26 @@ def _claude_error_message(exc: ClaudeError) -> str:
     return text
 
 
-def _run_chat_turn(conn: sqlite3.Connection, user_id: int, article_id: int, content_html: str,
-                   question: str, cwd: str, publish: Callable[[str], None] | None = None) -> list[dict]:
+def _run_chat_turn(
+    conn: sqlite3.Connection,
+    user_id: int,
+    article_id: int,
+    content_html: str,
+    question: str,
+    cwd: str,
+    publish: Callable[[str], None] | None = None,
+    tavily_api_key: str | None = None,
+    on_status: Callable[[str | None], None] | None = None,
+) -> list[dict]:
     with CLAUDE_SLOT.acquire(DEADLINE_S) as remaining:
-        args = (conn, user_id, article_id, content_html, question)
-        if publish is None:
-            return chat_turn(*args, cwd=cwd, timeout=remaining)
-        return chat_turn(*args, cwd=cwd, timeout=remaining, publish=publish)
+        kwargs: dict = {"cwd": cwd, "timeout": remaining}
+        if publish is not None:
+            kwargs["publish"] = publish
+        if tavily_api_key:
+            kwargs["tavily_api_key"] = tavily_api_key
+        if on_status is not None:
+            kwargs["on_status"] = on_status
+        return chat_turn(conn, user_id, article_id, content_html, question, **kwargs)
 
 
 def _start_chat_task(
@@ -364,6 +391,9 @@ def _start_chat_task(
 
     def publish(html: str) -> None:
         loop.call_soon_threadsafe(setattr, job, "html", html)
+
+    def on_status(status: str | None) -> None:
+        loop.call_soon_threadsafe(setattr, job, "status", status)
 
     async def generate():
         try:
@@ -378,6 +408,8 @@ def _start_chat_task(
                 request.app.state.db_path, _run_chat_turn, user_id, article_id, loaded["content_html"],
                 question, str(request.app.state.chat_cwd),
                 publish if streaming else None,
+                settings.TAVILY_API_KEY,
+                on_status if streaming else None,
             )
             job.result = {"messages": messages}
         except ClaudeError as exc:
@@ -424,8 +456,15 @@ async def chat(request: Request) -> Response:
         if was_pending is not None and pending is None and failure is None:
             messages = await run_off_thread(db_path, store.get_chat_messages, user_id, article_id)
             pending, progress, failure = in_flight.snapshot(user_id, article_id)
+        pending_status = in_flight.status(user_id, article_id) if pending is not None else None
         return JSONResponse(
-            {"messages": messages, "pending": pending, "pending_html": progress, "failed": failure},
+            {
+                "messages": messages,
+                "pending": pending,
+                "pending_html": progress,
+                "pending_status": pending_status,
+                "failed": failure,
+            },
             headers={"Cache-Control": "private, no-store"},
         )
 

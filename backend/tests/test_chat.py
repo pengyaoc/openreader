@@ -76,11 +76,49 @@ def test_build_chat_command_flags(resume):
     assert _flag(cmd, "--tools") == ""
     assert _flag(cmd, "--setting-sources") == ""
     assert "--strict-mcp-config" in cmd
+    assert "--mcp-config" not in cmd
+    assert "--allowedTools" not in cmd
     assert _flag(cmd, "--model") == "sonnet"
     if resume:
         assert _flag(cmd, "--resume") == "s1" and "--session-id" not in cmd
     else:
         assert _flag(cmd, "--session-id") == "s1" and "--resume" not in cmd
+
+
+def test_build_chat_command_with_web_search_mcp():
+    cmd = build_chat_command("s1", resume=False, streaming=True, mcp_config="/tmp/openreader-mcp.json")
+    assert _flag(cmd, "--tools") == ""
+    assert "--strict-mcp-config" in cmd
+    assert _flag(cmd, "--mcp-config") == "/tmp/openreader-mcp.json"
+    assert _flag(cmd, "--allowedTools") == "mcp__tavily__web_search"
+    assert "web_search" in _flag(cmd, "--system-prompt")
+
+
+def test_chat_turn_with_tavily_creates_and_cleans_up_mcp_config(env):
+    import os
+
+    conn, user, article_id, new_id = env
+    seen = {}
+
+    def runner(cmd, stdin, timeout, cwd):
+        cfg_path = _flag(cmd, "--mcp-config")
+        seen["path"] = cfg_path
+        seen["exists_during_call"] = os.path.exists(cfg_path)
+        seen["cmd"] = cmd
+        with open(cfg_path, encoding="utf-8") as fh:
+            seen["cfg"] = json.load(fh)
+        return _ok('<p>Article point.</p><section class="beyond"><h4>Beyond the article</h4><p>Via <a href="https://example.com/a">Example</a>.</p></section>')
+
+    saved = chat_turn(
+        conn, user, article_id, ARTICLE_HTML, "Latest news?", cwd="/data/claude-chat", timeout=60.0,
+        runner=runner, new_id=new_id, tavily_api_key="tvly-secret-key",
+    )
+    assert seen["exists_during_call"] is True
+    assert not os.path.exists(seen["path"])
+    assert "tvly-secret-key" not in " ".join(seen["cmd"])
+    assert seen["cfg"]["mcpServers"]["tavily"]["env"]["READER_TAVILY_API_KEY"] == "tvly-secret-key"
+    assert 'href="https://example.com/a"' in saved[1]["body"]
+    assert 'target="_blank"' in saved[1]["body"]
 
 
 def test_first_turn_sends_article_and_question(env):
@@ -196,13 +234,17 @@ def test_answer_is_sanitized_before_saving(env):
 def test_sanitize_chat_html_keeps_only_beyond_class():
     out = sanitize_chat_html(
         '<p class="beyond x"><b>Beyond the article:</b> y</p>'
-        '<p class="evil" onclick="z">q</p><script>1</script><a href="u">l</a>'
+        '<p class="evil" onclick="z">q</p><script>1</script>'
+        '<a href="u">rel</a><a href="javascript:alert(1)">js</a>'
+        '<a href="https://example.com/news" onclick="bad">Source</a>'
     )
     assert '<p class="beyond"><b>Beyond the article:</b> y</p>' in out
     assert "evil" not in out
     assert "onclick" not in out
     assert "<script" not in out
-    assert "<a" not in out
+    assert 'href="u"' not in out
+    assert "javascript:" not in out
+    assert '<a href="https://example.com/news" target="_blank" rel="noopener noreferrer">Source</a>' in out
 
 
 def test_save_failure_marks_reseed_and_raises_claude_error(env, monkeypatch):

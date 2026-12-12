@@ -89,10 +89,12 @@ rsync -a --exclude='__pycache__' --exclude='*.pyc' \
 rsync -a frontend/dist "$STAGE/frontend/"
 
 echo "==> Uploading to $VM:$REMOTE_STAGE ..."
-gcloud compute ssh --zone "$ZONE" --project "$PROJECT" "$VM" \
-  --command "rm -rf $REMOTE_STAGE && mkdir -p $REMOTE_STAGE"
-gcloud compute scp --zone "$ZONE" --project "$PROJECT" --recurse \
-  "$STAGE"/backend "$STAGE"/frontend "$VM:$REMOTE_STAGE/"
+# Stream one compressed tarball over SSH instead of `gcloud compute scp --recurse`:
+# frontend/dist holds 800+ Noto Sans SC unicode-range font slices, and SCP pays a
+# round trip per file. COPYFILE_DISABLE=1 stops macOS from adding `._*` sidecars.
+COPYFILE_DISABLE=1 tar -C "$STAGE" -czf - backend frontend \
+  | gcloud compute ssh --zone "$ZONE" --project "$PROJECT" "$VM" \
+    --command "rm -rf $REMOTE_STAGE && mkdir -p $REMOTE_STAGE && tar -C $REMOTE_STAGE -xzf -"
 
 echo "==> Installing on VM and restarting service..."
 # cp, not rsync: the VM's apt is broken (buster was archived at EOL — see

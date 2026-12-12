@@ -369,18 +369,23 @@ def test_add_source_rejects_missing_required_field(client):
     assert resp.status_code == 400
 
 
-def test_llm_status_reports_disabled_by_default(client):
+def test_llm_status_reports_disabled_by_default(client, monkeypatch):
+    from app import settings
+
+    monkeypatch.setattr(settings, "TAVILY_API_KEY", None)
     resp = client.get("/api/llm-status")
     assert resp.status_code == 200
-    assert resp.json() == {"enabled": False}
+    assert resp.json() == {"enabled": False, "web_search": False}
 
 
-def test_llm_status_reports_enabled_when_configured(tmp_path):
+def test_llm_status_reports_enabled_when_configured(tmp_path, monkeypatch):
+    from app import settings
     from app.config import Config, LLMSettings, to_yaml
     from app.db import connect, init_schema
     from app.main import create_app
     from starlette.testclient import TestClient
 
+    monkeypatch.setattr(settings, "TAVILY_API_KEY", "tvly-test-key")
     db_path = tmp_path / "reader.db"
     conn = connect(db_path)
     init_schema(conn)
@@ -392,7 +397,7 @@ def test_llm_status_reports_enabled_when_configured(tmp_path):
     test_client = TestClient(app)
 
     resp = test_client.get("/api/llm-status")
-    assert resp.json() == {"enabled": True}
+    assert resp.json() == {"enabled": True, "web_search": True}
 
 
 def test_put_config_updates_the_config_file(client, tmp_path):
@@ -1466,7 +1471,57 @@ def test_chat_stream_returns_partial_and_persists_final_turn(monkeypatch, tmp_pa
     assert events[-1]["type"] == "done"
     thread = client.get(path).json()
     assert thread["pending"] is None
+    assert thread["pending_status"] is None
     assert thread["messages"] == events[-1]["messages"]
+
+
+def test_chat_stream_emits_searching_status_and_forwards_tavily_key(monkeypatch, tmp_path):
+    import threading
+    import time
+    from app import settings, store
+    from app.api import articles
+
+    seen = {}
+    searching = threading.Event()
+    release = threading.Event()
+
+    def stream(conn, user_id, article_id, text, question, *, publish, on_status=None, tavily_api_key=None, **kwargs):
+        seen["tavily_api_key"] = tavily_api_key
+        if on_status:
+            on_status("searching")
+        searching.set()
+        assert release.wait(5)
+        if on_status:
+            on_status(None)
+        publish("<p>From the web.</p>")
+        time.sleep(0.15)
+        return store.save_chat_turn(conn, user_id, article_id, "s1", question, "<p>From the web.</p>")
+
+    monkeypatch.setattr(settings, "TAVILY_API_KEY", "tvly-live-key")
+    monkeypatch.setattr(articles, "chat_turn", stream)
+    client = _client_with_llm_enabled(tmp_path)
+    article_id = client.get("/api/articles").json()[0]["id"]
+    path = f"/api/articles/{article_id}/chat"
+
+    poll_result = {}
+
+    def poll_while_searching():
+        assert searching.wait(5)
+        time.sleep(0.15)
+        poll_result["thread"] = client.get(path).json()
+        release.set()
+
+    poller = threading.Thread(target=poll_while_searching)
+    poller.start()
+    response = client.post(path, json={"question": "Latest update?"}, headers={"Accept": "text/event-stream"})
+    poller.join(5)
+
+    assert seen["tavily_api_key"] == "tvly-live-key"
+    assert poll_result["thread"]["pending"] == "Latest update?"
+    assert poll_result["thread"]["pending_status"] == "searching"
+    events = _summary_events(response)
+    assert {"type": "progress", "answer_html": "", "status": "searching"} in events
+    assert events[-1]["type"] == "done"
 
 
 @pytest.mark.asyncio

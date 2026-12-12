@@ -39,3 +39,10 @@ READONLY_CONFIG = os.environ.get("READER_READONLY_CONFIG") == "1"
 # a choice.
 AUTH_PASSWORD_HASH = os.environ.get("READER_AUTH_PASSWORD_HASH")
 SESSION_SECRET = os.environ.get("READER_SESSION_SECRET")
+
+# Optional Tavily API key for open-internet search inside article chat
+# (env-only, never feeds.yaml — see app.config._check_no_credentials).
+# Unset keeps article chat offline (no web search tool).
+TAVILY_API_KEY = (
+    os.environ.get("READER_TAVILY_API_KEY") or os.environ.get("TAVILY_API_KEY") or ""
+).strip() or None

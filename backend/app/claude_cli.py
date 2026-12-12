@@ -63,14 +63,21 @@ DEADLINE_S = 300.0
 # Verified against CLI 2.1.303: exit 1, this text on stderr.
 _SESSION_MISSING_MARKER = "No conversation found with session ID"
 _HTML_BLOCK_END = re.compile(r"</(?:p|li|blockquote|h4)\s*>", re.I)
+# Never leak ANTHROPIC_API_KEY (would bill API instead of subscription) or
+# Tavily keys into unrelated `claude` invocations; chat passes Tavily's key
+# only to the scoped Tavily MCP subprocess via its 0600 config file.
+_SCRUBBED_ENV_VARS = frozenset({"ANTHROPIC_API_KEY", "READER_TAVILY_API_KEY", "TAVILY_API_KEY"})
+
+
+def _child_env() -> dict[str, str]:
+    return {k: v for k, v in os.environ.items() if k not in _SCRUBBED_ENV_VARS}
 
 
 def default_runner(
     cmd: list[str], stdin_text: str, timeout: float, cwd: str | None = None
 ) -> subprocess.CompletedProcess:
-    env = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}
     return subprocess.run(
-        cmd, input=stdin_text, capture_output=True, text=True, timeout=timeout, env=env, cwd=cwd
+        cmd, input=stdin_text, capture_output=True, text=True, timeout=timeout, env=_child_env(), cwd=cwd
     )
 
 
@@ -107,13 +114,23 @@ def run_structured(
 def stream_html(
     cmd: list[str], stdin_text: str, timeout: float, cwd: str | None,
     sanitize: Callable[[str], str], publish: Callable[[str], None],
+    *, on_status: Callable[[str | None], None] | None = None,
 ) -> str:
     """Stream sanitized snapshots at completed HTML blocks and return the final HTML."""
-    env = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}
+    env = _child_env()
     raw = published = ""
     block_end = 0
+    used_tool = False
+    active_status: str | None = None
     result = None
     expired = threading.Event()
+
+    def set_status(value: str | None) -> None:
+        nonlocal active_status
+        if on_status is not None and value != active_status:
+            active_status = value
+            on_status(value)
+
     with (
         tempfile.TemporaryFile(mode="w+", encoding="utf-8") as source,
         tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as errors,
@@ -151,7 +168,26 @@ def stream_html(
                     if event.get("type") != "stream_event":
                         continue
                     message = event.get("event")
-                    delta = message.get("delta") if isinstance(message, dict) else None
+                    if not isinstance(message, dict):
+                        continue
+                    event_type = message.get("type")
+                    if event_type == "message_start":
+                        if used_tool:
+                            raw = ""
+                            block_end = 0
+                            used_tool = False
+                            set_status(None)
+                        continue
+                    if event_type == "content_block_start":
+                        block = message.get("content_block")
+                        if isinstance(block, dict) and block.get("type") == "tool_use":
+                            used_tool = True
+                            set_status("searching")
+                            if published:
+                                published = ""
+                                publish("")
+                        continue
+                    delta = message.get("delta")
                     if not isinstance(delta, dict):
                         continue
                     if delta.get("type") != "text_delta":
@@ -159,6 +195,7 @@ def stream_html(
                     chunk = delta.get("text")
                     if not isinstance(chunk, str):
                         raise ClaudeError("Invalid Claude text delta")
+                    set_status(None)
                     raw += chunk
                     if len(raw) > 1_000_000:
                         raise ClaudeError("Claude exceeded the output limit")

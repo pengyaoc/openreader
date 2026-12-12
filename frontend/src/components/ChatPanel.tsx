@@ -110,6 +110,7 @@ export function ChatPanel({ articleId, articleTitle, openedQuestionId, autoFocus
   const viewport = useVisualViewport(fullscreen)
   const [pendingQuestion, setPendingQuestion] = useState<string | null>(null)
   const [streamedAnswer, setStreamedAnswer] = useState('')
+  const [streamedStatus, setStreamedStatus] = useState<string | null>(null)
 
   const thread = useQuery({
     queryKey: chatQueryKey(articleId),
@@ -143,10 +144,11 @@ export function ChatPanel({ articleId, articleTitle, openedQuestionId, autoFocus
   }, [lastMessageId, qc])
 
   const send = useMutation({
-    mutationFn: (question: string) => api.sendChat(articleId, question, setStreamedAnswer),
+    mutationFn: (question: string) => api.sendChat(articleId, question, setStreamedAnswer, setStreamedStatus),
     onMutate: (question) => {
       setPendingQuestion(question)
       setStreamedAnswer('')
+      setStreamedStatus(null)
       setError(null)
       setDraft('')
       return { lastMessageId }
@@ -156,10 +158,12 @@ export function ChatPanel({ articleId, articleTitle, openedQuestionId, autoFocus
       await qc.cancelQueries({ queryKey: key })
       setPendingQuestion(null)
       setStreamedAnswer('')
+      setStreamedStatus(null)
       qc.setQueryData<ChatThread>(key, current => current && ({
         messages: [...current.messages, ...saved.filter(message => !current.messages.some(m => m.id === message.id))],
         pending: null,
         pending_html: '',
+        pending_status: null,
         failed: null,
       }))
       void qc.invalidateQueries({ queryKey: key })
@@ -171,6 +175,7 @@ export function ChatPanel({ articleId, articleTitle, openedQuestionId, autoFocus
       // offering Retry, so the same question isn't asked twice.
       const fresh = await thread.refetch()
       setPendingQuestion(null)
+      setStreamedStatus(null)
       const rejected = err instanceof ConflictError
       if (!rejected && fresh.data?.pending === question) {
         setStreamedAnswer('')
@@ -193,8 +198,10 @@ export function ChatPanel({ articleId, articleTitle, openedQuestionId, autoFocus
   const failed = shownPending ? null : thread.data?.failed
   const shownError = error ?? (failed && { message: failed.error, question: failed.question })
   const serverPartial = shownPending && shownPending === serverPending ? thread.data?.pending_html : undefined
+  const serverStatus = shownPending && shownPending === serverPending ? thread.data?.pending_status : null
   const recoveredPartial = shownError?.question === failed?.question ? failed?.answer_html : undefined
   const partial = (shownPending && error ? '' : streamedAnswer) || serverPartial || recoveredPartial || ''
+  const activeStatus = (shownPending && !error ? streamedStatus : null) ?? serverStatus ?? null
   const unfinishedQuestion = shownPending ?? shownError?.question
 
   const ask = (text: string) => {
@@ -405,7 +412,7 @@ export function ChatPanel({ articleId, articleTitle, openedQuestionId, autoFocus
             )}
             {shownPending && (
               <div className="chat-panel__status" role="status">
-                <span className="spinner" /> {partial ? 'Writing…' : 'Thinking…'}
+                <span className="spinner" /> {partial ? 'Writing…' : activeStatus === 'searching' ? 'Searching the web…' : 'Thinking…'}
               </div>
             )}
           </>

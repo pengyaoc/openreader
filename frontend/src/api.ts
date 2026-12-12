@@ -34,6 +34,7 @@ export interface ChatThread {
   messages: ChatMessage[]
   pending: string | null
   pending_html?: string
+  pending_status?: string | null
   failed?: { question: string; answer_html: string; error: string } | null
 }
 
@@ -263,7 +264,7 @@ export const summaryProgressKey = (id: number) => ['summary-progress', id] as co
 
 async function readGeneration<T>(
   res: Response, field: 'summary_html' | 'answer_html', onProgress: (html: string) => void,
-  interrupted: string,
+  interrupted: string, onStatus?: (status: string | null) => void,
 ): Promise<T> {
   if (!res.ok || !res.headers.get('content-type')?.includes('text/event-stream')) {
     return json<T>(res)
@@ -284,7 +285,10 @@ async function readGeneration<T>(
         if (!data) continue
         const event = JSON.parse(data)
         if (event.type === 'error') throw new Error(event.error)
-        if (event.type === 'progress' && typeof event[field] === 'string') onProgress(event[field])
+        if (event.type === 'progress') {
+          if (typeof event[field] === 'string') onProgress(event[field])
+          if ('status' in event && onStatus) onStatus(typeof event.status === 'string' ? event.status : null)
+        }
         if (event.type === 'done') return event as T
       }
       if (done) throw new Error(interrupted)
@@ -304,14 +308,16 @@ async function streamSummary(id: number, onProgress: (html: string) => void) {
   )
 }
 
-async function streamChat(id: number, question: string, onProgress: (html: string) => void) {
+async function streamChat(
+  id: number, question: string, onProgress: (html: string) => void, onStatus?: (status: string | null) => void,
+) {
   const res = await apiFetch(`/api/articles/${id}/chat`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
     body: JSON.stringify({ question }),
   })
   return readGeneration<{ messages: ChatMessage[] }>(
-    res, 'answer_html', onProgress, 'Connection interrupted while answering.',
+    res, 'answer_html', onProgress, 'Connection interrupted while answering.', onStatus,
   )
 }
 
@@ -414,7 +420,7 @@ export const api = {
       json<{ ok: boolean; marked: number }>(r),
     ),
 
-  llmStatus: () => apiFetch('/api/llm-status').then((r) => json<{ enabled: boolean }>(r)),
+  llmStatus: () => apiFetch('/api/llm-status').then((r) => json<{ enabled: boolean; web_search?: boolean }>(r)),
 
   getConfig: () => apiFetch('/api/config').then((r) => json<{ yaml: string }>(r)),
 

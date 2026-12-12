@@ -32,9 +32,13 @@ def test_default_runner_scrubs_api_key(monkeypatch):
         return _completed("{}")
 
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-should-not-leak")
+    monkeypatch.setenv("READER_TAVILY_API_KEY", "tvly-should-not-leak")
+    monkeypatch.setenv("TAVILY_API_KEY", "tvly-also-scrubbed")
     monkeypatch.setattr(claude_cli.subprocess, "run", fake_run)
     default_runner(["claude"], "hi", 5.0, "/some/dir")
     assert "ANTHROPIC_API_KEY" not in captured["env"]
+    assert "READER_TAVILY_API_KEY" not in captured["env"]
+    assert "TAVILY_API_KEY" not in captured["env"]
     assert captured["cwd"] == "/some/dir"
     assert captured["input"] == "hi"
 
@@ -91,6 +95,26 @@ def test_stream_recognizes_missing_session_after_long_diagnostics():
     )
     with pytest.raises(SessionMissingError):
         stream_html([sys.executable, "-c", code], "", 5.0, None, str, lambda _: None)
+
+
+def test_stream_html_handles_tool_use_status_and_resets_preamble():
+    events = [
+        {"type": "stream_event", "event": {"type": "message_start"}},
+        {"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "<p>Checking...</p>"}}},
+        {"type": "stream_event", "event": {"type": "content_block_start", "content_block": {"type": "tool_use", "name": "mcp__tavily__web_search"}}},
+        {"type": "stream_event", "event": {"type": "message_start"}},
+        {"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "<p>Final answer.</p>"}}},
+        {"type": "result", "is_error": False, "result": "<p>Final answer.</p>"},
+    ]
+    code = "import json, sys\nfor e in " + repr(events) + ":\n    print(json.dumps(e), flush=True)\n"
+    published = []
+    statuses = []
+    final = stream_html(
+        [sys.executable, "-c", code], "", 5.0, None, str, published.append, on_status=statuses.append
+    )
+    assert statuses == ["searching", None]
+    assert published == ["<p>Checking...</p>", "", "<p>Final answer.</p>"]
+    assert final == "<p>Final answer.</p>"
 
 
 def test_slot_serializes_and_rejects_third_waiter():

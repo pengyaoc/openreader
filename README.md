@@ -148,6 +148,7 @@ Environment variables (all optional, sensible defaults):
 | `READER_READONLY_CONFIG` | unset — set to `1` to make `PUT /api/config` return 403 |
 | `READER_SESSION_SECRET` | unset — no login required (see step 4); setting it is what turns login on |
 | `READER_AUTH_PASSWORD_HASH` | unset — bcrypt hash seeding the *first* account on a brand-new DB only (see step 4) |
+| `READER_TAVILY_API_KEY` | unset — optional Tavily API key enabling open-internet search inside article chat (also accepts `TAVILY_API_KEY`) |
 
 ### 3. (optional) Newsletters via IMAP
 
@@ -259,14 +260,21 @@ Notes:
 - **There's no `delete-user`.** Deleting an account cascades away its
   entire read/starred history, which shouldn't be one flag away.
 
-### 5. (optional) Article summarization
+### 5. (optional) Article summarization & web-enabled chat
 
 Off by default (`llm.enabled: false` — a hard kill switch: the UI and API
 endpoint are hidden/404 and `claude` is never invoked while it's off).
 To use it, you need the [`claude`](https://claude.com/product/claude-code)
 CLI installed and logged into your Claude subscription (not API billing —
 this is the whole point: no per-summary markup). Flip `llm.enabled: true`
-in `feeds.yaml`, then press **Summarize** on any open article.
+in `feeds.yaml`, then press **Summarize** or **Chat** on any open article.
+
+To let article chat search the open internet automatically when a question
+needs up-to-date or external context, set `READER_TAVILY_API_KEY` (e.g. in
+`/opt/openreader/openreader.env` on the VM). Chat then exposes a single
+read-only Tavily `web_search` tool to Claude via MCP; web-sourced context is
+still separated under **Beyond the article** with clickable source links.
+Summaries stay strictly grounded in the article text and never use web search.
 
 ### 6. Deploy to a small VM
 
@@ -303,6 +311,7 @@ below) means "don't error if the file is missing."
    READER_IMAP_PASSWORD=your-app-password
    READER_SESSION_SECRET=...                # from `secrets.token_hex(32)`, see step 4
    READER_AUTH_PASSWORD_HASH=$2b$...        # first-run seed only, see step 4
+   READER_TAVILY_API_KEY=tvly-...           # optional: enables web search in article chat
 
    # Non-secret process wiring — kept in the same file so there's exactly
    # one place to look, not because it's sensitive
