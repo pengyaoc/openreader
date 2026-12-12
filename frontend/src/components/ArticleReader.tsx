@@ -131,6 +131,9 @@ export function ArticleReader({
   const [panelTab, setPanelTab] = useState<'summary' | 'chat'>('chat')
   const summaryProgress = useQuery<SummaryProgress>({ queryKey: summaryProgressKey(article.id), queryFn: skipToken })
   const summarizing = summaryProgress.data?.pending ?? false
+  const hasSummary = Boolean(article.llm_summary_html || article.llm_summary_at)
+  const summaryOpen = chatOpen && panelTab === 'summary'
+  const chatPanelOpen = chatOpen && panelTab === 'chat'
   const openSummary = () => {
     if (loading) return
     setQuestionTarget(null)
@@ -287,31 +290,36 @@ export function ArticleReader({
         <div className="reader-bar__right">
           {llmEnabled && (
             <button
-              className={`icon-btn ${summarizing ? 'icon-btn--busy' : ''} ${chatOpen && panelTab === 'summary' ? 'active' : ''}`}
-              onClick={() => chatOpen && panelTab === 'summary' ? setChatOpen(false) : openSummary()}
+              className={`icon-btn assistant-toggle ${summarizing ? 'icon-btn--busy' : ''} ${summaryOpen ? 'active' : ''}`}
+              onClick={() => summaryOpen ? setChatOpen(false) : openSummary()}
               disabled={loading}
-              title={chatOpen && panelTab === 'summary' ? 'Close summary' : 'Show AI summary'}
+              title={summaryOpen ? 'Close summary' : 'Show AI summary'}
               aria-label="AI summary"
               aria-controls={`reader-assistant-${article.id}`}
-              aria-expanded={chatOpen && panelTab === 'summary'}
-              aria-pressed={chatOpen && panelTab === 'summary'}
+              aria-expanded={summaryOpen}
+              aria-pressed={summaryOpen}
             >
               {summarizing ? <span className="spinner" /> : <Icon name="sparkles" />}
+              {hasSummary && !summarizing && !summaryOpen && (
+                <span className="assistant-toggle__dot" aria-label="has summary" />
+              )}
             </button>
           )}
           {chatEnabled && (
             <button
-              className={`icon-btn chat-toggle ${chatOpen && panelTab === 'chat' ? 'active' : ''}`}
+              className={`icon-btn assistant-toggle ${chatPanelOpen ? 'active' : ''}`}
               onClick={toggleChat}
               disabled={loading}
-              title={chatOpen && panelTab === 'chat' ? 'Close chat (c)' : 'Ask about this article (c)'}
-              aria-pressed={chatOpen && panelTab === 'chat'}
+              title={chatPanelOpen ? 'Close chat (c)' : 'Ask about this article (c)'}
+              aria-pressed={chatPanelOpen}
               aria-label="Ask about this article"
               aria-controls={`reader-assistant-${article.id}`}
-              aria-expanded={chatOpen && panelTab === 'chat'}
+              aria-expanded={chatPanelOpen}
             >
               <Icon name="chat" />
-              {hasChat && !chatOpen && <span className="chat-toggle__dot" aria-label="has conversation" />}
+              {hasChat && !chatPanelOpen && (
+                <span className="assistant-toggle__dot" aria-label="has conversation" />
+              )}
             </button>
           )}
           <button

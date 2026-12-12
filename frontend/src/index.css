@@ -2375,10 +2375,10 @@ html:has(.reader-overlay) {
   min-width: 0;
 }
 
-.chat-toggle {
+.assistant-toggle {
   position: relative;
 }
-.chat-toggle__dot {
+.assistant-toggle__dot {
   position: absolute;
   top: 4px;
   right: 4px;
