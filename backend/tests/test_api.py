@@ -1103,6 +1103,54 @@ def test_webfeed_preview_is_401_for_anonymous(anon_client):
     assert resp.status_code == 401
 
 
+def test_webfeed_preview_falls_back_from_article_url_to_parent_section(client, monkeypatch):
+    article_url = "https://www.dapenti.com/blog/more.asp?name=xilei&id=197288"
+    index_url = "https://www.dapenti.com/blog/index.asp"
+    article_html = (
+        '<html><head><meta http-equiv="Content-Type" content="text/html; charset=gb2312">'
+        '<link rel="alternate" type="application/rss+xml" href="http://www.dapenti.com/blog/rss2.asp?name=xilei">'
+        "<title>【喷嚏图卦20261212】单篇文章</title></head>"
+        "<body><p>Single article body with no repeating list.</p></body></html>"
+    ).encode("gb18030")
+    index_html = (
+        '<html><head><meta http-equiv="Content-Type" content="text/html; charset=gb2312">'
+        "<title>喷嚏网</title></head><body>"
+        '<div id="right" class="box3">'
+        '<div class="title"><p>推荐热读</p></div>'
+        '<div class="title_down"><ul>'
+        '<li><a href="more.asp?name=xilei&amp;id=101">热读推荐文章标题一</a></li>'
+        '<li><a href="more.asp?name=xilei&amp;id=102">热读推荐文章标题二</a></li>'
+        '<li><a href="more.asp?name=xilei&amp;id=103">热读推荐文章标题三</a></li>'
+        "</ul></div>"
+        '<div class="title"><p><a href="http://www.dapenti.com/blog/blog.asp?subjectid=70&amp;name=xilei">喷嚏图卦</a></p></div>'
+        '<div class="title_down"><ul>'
+        '<li><a href="more.asp?name=xilei&amp;id=197288">【喷嚏图卦20261212】单篇文章</a></li>'
+        '<li><a href="more.asp?name=xilei&amp;id=197262">【喷嚏图卦20261211】昨日图卦</a></li>'
+        '<li><a href="more.asp?name=xilei&amp;id=197251">【喷嚏图卦20261210】前日图卦</a></li>'
+        "</ul></div></div></body></html>"
+    ).encode("gb18030")
+
+    def fake_fetch(url, **_kwargs):
+        if url == article_url:
+            return _SafeFetch(url=article_url, status=200, content_type="text/html", body=article_html)
+        if url == "https://www.dapenti.com/blog/":
+            return _SafeFetch(url=index_url, status=200, content_type="text/html", body=index_html)
+        raise AssertionError(f"unexpected url: {url}")
+
+    monkeypatch.setattr(_webfeed, "safe_get", fake_fetch)
+
+    resp = client.post("/api/webfeed/preview", json={"url": article_url})
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["final_url"] == index_url
+    top = data["candidates"][0]
+    assert top["label"] == "喷嚏图卦"
+    assert top["count"] == 3
+    assert top["items"][0]["url"] == article_url
+    assert top["items"][0]["title"] == "【喷嚏图卦20261212】单篇文章"
+
+
 def test_add_web_source_via_structured_api(client):
     resp = client.post(
         "/api/sources",

@@ -4,8 +4,9 @@ from __future__ import annotations
 from urllib.parse import urljoin
 
 from selectolax.parser import HTMLParser
-from trafilatura import extract
+from trafilatura import extract, extract_metadata
 
+from app.connectors.dates import parse_date
 from app.ingest.textutil import prepare_reader_html, sanitize_html
 
 _NOISE_TAGS = ("nav", "header", "footer", "aside", "script", "style", "form", "iframe")
@@ -58,3 +59,15 @@ def extract_readable(
         include_formatting=True,
     )
     return sanitize_html(article).strip()
+
+
+def extract_published_at(html: str, base_url: str | None = None) -> str | None:
+    """Best-effort UTC ISO-8601 publication date from an article's HTML page
+    via Trafilatura metadata. Returns None when no date is found."""
+    try:
+        meta = extract_metadata(html, default_url=base_url)
+    except Exception:  # noqa: BLE001 — metadata parsing must never fail hydration
+        return None
+    if meta is None or not meta.date:
+        return None
+    return parse_date(meta.date)

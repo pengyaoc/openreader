@@ -193,3 +193,67 @@ def test_purely_numeric_link_text_is_not_a_title():
         f'<li><a href="/archive/{y}">{y}</a></li>'.encode() for y in range(2020, 2027)
     ) + b"</ul></body></html>"
     assert extract_candidates(html, "https://x.example/") == []
+
+
+# --- non-UTF-8 encoding, truncated/hidden titles, multi-section pages -------
+
+_GB2312_MULTI_SECTION = (
+    '<html><head><meta http-equiv="Content-Type" content="text/html; charset=gb2312">'
+    "<title>喷嚏网</title></head><body>"
+    '<div id="right" class="box3">'
+    '<div class="title"><p>推荐热读</p></div>'
+    '<div class="title_down"><ul>'
+    '<li><a href="more.asp?name=xilei&amp;id=101" title="热读文章标题一说明">热读文章标题一说明</a></li>'
+    '<li><a href="more.asp?name=xilei&amp;id=102" title="热读文章标题二说明">热读文章标题二说明</a></li>'
+    '<li><a href="more.asp?name=xilei&amp;id=103" title="热读文章标题三说明">热读文章标题三说明</a></li>'
+    "</ul></div>"
+    '<div class="title"><p><a href="http://www.dapenti.com/blog/blog.asp?subjectid=70&amp;name=xilei">喷嚏图卦</a></p></div>'
+    '<div class="title_down"><ul>'
+    '<li><a href="more.asp?name=xilei&amp;id=201" title="【喷嚏图卦20261212】第一条新闻">【喷嚏图卦20261212】第一条新闻</a></li>'
+    '<li><a href="more.asp?name=xilei&amp;id=202" title="【喷嚏图卦20261211】第二条新闻">【喷嚏图卦20261211】第二条新闻</a></li>'
+    '<li><a href="more.asp?name=xilei&amp;id=203" title="【喷嚏图卦20261210】第三条新闻">【喷嚏图卦20261210】第三条新闻</a></li>'
+    "</ul></div>"
+    "</div></body></html>"
+).encode("gb18030")
+
+
+def test_gb2312_multi_section_page_discovers_labeled_section_candidate():
+    assert page_title(_GB2312_MULTI_SECTION) == "喷嚏网"
+    candidates = extract_candidates(_GB2312_MULTI_SECTION, "https://www.dapenti.com/blog/index.asp", limit=6)
+    by_label = {c.label: c for c in candidates if c.label}
+    assert "喷嚏图卦" in by_label
+    tugua = by_label["喷嚏图卦"]
+    assert "subjectid=70" in tugua.selector
+    assert [e.title for e in tugua.entries] == [
+        "【喷嚏图卦20261212】第一条新闻",
+        "【喷嚏图卦20261211】第二条新闻",
+        "【喷嚏图卦20261210】第三条新闻",
+    ]
+    again = extract_with_selector(_GB2312_MULTI_SECTION, "https://www.dapenti.com/blog/index.asp", tugua.selector)
+    assert [e.url for e in again] == [e.url for e in tugua.entries]
+
+
+def test_hidden_title_sibling_is_ignored_and_ellipsized_link_expands_from_title_attr():
+    html = (
+        "<html><body><ul>"
+        '<li><a href="/p/1" title="《大西洋月刊》丨梁杰财的死本来是可以避免的">'
+        '<span class="dp-title-short">《大西洋月刊》丨梁杰财的死本来是可以...</span>'
+        '<span class="dp-title-full" style="display:none">《大西洋月刊》丨梁杰财的死本来是可以避免的</span>'
+        "</a></li>"
+        '<li><a href="/p/2" title="Open in new tab">'
+        '<span class="dp-title-short">Short headline...</span></a></li>'
+        "</ul></body></html>"
+    )
+    entries = extract_with_selector(html, "https://x.example/", "ul > li > a")
+    assert entries[0].title == "《大西洋月刊》丨梁杰财的死本来是可以避免的"
+    assert entries[1].title == "Short headline..."
+
+
+def test_extract_with_selector_can_disable_item_cap():
+    items = "".join(
+        f'<li><a href="/p/{n}">Article title number {n}</a></li>'
+        for n in range(MAX_ITEMS + 10)
+    )
+    html = f"<html><body><ul>{items}</ul></body></html>"
+    assert len(extract_with_selector(html, "https://x.example/", "ul > li > a")) == MAX_ITEMS
+    assert len(extract_with_selector(html, "https://x.example/", "ul > li > a", max_items=None)) == MAX_ITEMS + 10

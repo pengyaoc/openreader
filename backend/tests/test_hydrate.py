@@ -419,3 +419,54 @@ def test_hydrate_pending_fetches_teasers_with_the_source_content_selector(tmp_pa
     content = conn.execute("SELECT content_html FROM articles WHERE id = ?", (article_id,)).fetchone()[0]
     assert "Body paragraph one" in content and "Body paragraph two" in content
     assert "Menu text" not in content
+
+
+def test_hydrate_backfills_published_at_for_undated_and_fallback_articles(tmp_path):
+    conn = connect(tmp_path / "reader.db")
+    init_schema(conn)
+    source_id = seed_source(conn, "dapenti")
+    # Article 1: fallback date (published_at == fetched_at) -> should backfill
+    # Article 2: authoritative feed date (published_at != fetched_at) -> keep
+    a1 = seed_pending_article(conn, source_id, "g1", url="https://www.dapenti.com/blog/more.asp?name=xilei&id=1")
+    a2 = seed_pending_article(conn, source_id, "g2", url="https://www.dapenti.com/blog/more.asp?name=xilei&id=2")
+    conn.execute(
+        "UPDATE articles SET published_at = '2026-12-12T18:00:00+00:00', fetched_at = '2026-12-12T18:00:00+00:00' WHERE id = ?",
+        (a1,),
+    )
+    conn.execute(
+        "UPDATE articles SET published_at = '2026-12-01T08:00:00+00:00', fetched_at = '2026-12-12T18:00:00+00:00' WHERE id = ?",
+        (a2,),
+    )
+    conn.commit()
+    page_html = (
+        '<html><head><meta property="article:published_time" content="2026-12-10"></head>'
+        "<body><article><p>This is a full article paragraph with enough text for Trafilatura "
+        "to treat it as the main body rather than boilerplate navigation.</p>"
+        "<p>Second paragraph with additional details about the story so extraction succeeds.</p>"
+        "</article></body></html>"
+    )
+
+    hydrated = hydrate_pending(conn, {"dapenti": True}, fetcher=lambda url, timeout: page_html)
+
+    assert hydrated == 2
+    pub1 = conn.execute("SELECT published_at FROM articles WHERE id = ?", (a1,)).fetchone()[0]
+    pub2 = conn.execute("SELECT published_at FROM articles WHERE id = ?", (a2,)).fetchone()[0]
+    assert pub1 == "2026-12-10T00:00:00+00:00"
+    assert pub2 == "2026-12-01T08:00:00+00:00"
+
+
+def test_client_fetcher_decodes_gb2312_html_without_charset_header():
+    import httpx
+    from app.ingest.hydrate import _client_fetcher
+
+    body = (
+        '<html><head><meta http-equiv="Content-Type" content="text/html; charset=gb2312"></head>'
+        "<body><p>喷嚏图卦完整正文内容</p></body></html>"
+    ).encode("gb18030")
+    transport = httpx.MockTransport(
+        lambda req: httpx.Response(200, headers={"Content-Type": "text/html"}, content=body)
+    )
+    with httpx.Client(transport=transport) as client:
+        html = _client_fetcher(client)("https://www.dapenti.com/blog/more.asp?name=xilei&id=1", 5.0)
+    assert "喷嚏图卦完整正文内容" in html
+    assert "\ufffd" not in html

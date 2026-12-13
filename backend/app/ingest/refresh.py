@@ -23,7 +23,7 @@ from app.connectors import imap as imap_connector
 from app.connectors.base import NormalizedEntry
 from app.connectors.http_fetch import FetchResult, conditional_get
 from app.connectors.rss import FeedParseError, parse_feed
-from app.connectors.webpage import extract_candidates, extract_with_selector
+from app.connectors.webpage import MAX_ITEMS as WEB_MAX_ITEMS, extract_candidates, extract_with_selector
 from app.ingest.dedup import canonicalize_url, content_hash
 from app.ingest.hydrate import hydrate_pending
 from app.ingest.rules import RawArticle, evaluate_rules
@@ -162,6 +162,7 @@ def _persist_entry(
     entry: NormalizedEntry,
     matched_rule,
     origin: str = "feed",
+    fallback_published_at: str | None = None,
 ) -> bool:
     """Returns True if a new row was inserted, False if it already existed.
 
@@ -194,6 +195,8 @@ def _persist_entry(
     matched_rule_str = (
         f"{matched_rule.action}/{matched_rule.field}/{matched_rule.pattern}" if matched_rule else None
     )
+    fetched_at = fallback_published_at if (entry.published_at is None and fallback_published_at) else datetime.now(UTC).isoformat()
+    published_at = entry.published_at or fallback_published_at
     conn.execute(
         """INSERT INTO articles
            (source_id, guid, url, canonical_url, title, author, published_at,
@@ -206,8 +209,8 @@ def _persist_entry(
             canonicalize_url(entry.url) if entry.url else None,
             entry.title,
             entry.author,
-            entry.published_at,
-            datetime.now(UTC).isoformat(),
+            published_at,
+            fetched_at,
             excerpt,
             content_html,
             chash,
@@ -269,7 +272,7 @@ def _persist_rss_result(
         return {"key": source.key, "status": "not_modified"}
 
     try:
-        entries = _parse_body(source, result.body)
+        entries = _parse_body(source, result.body, getattr(result, "content_type", ""))
     except FeedParseError as parse_exc:
         conn.execute(
             "UPDATE sources SET last_error = ?, last_error_at = ? WHERE id = ?",
@@ -279,20 +282,35 @@ def _persist_rss_result(
         return {"key": source.key, "status": "error", "error": str(parse_exc)}
 
     rules = [compile_rule(r) for r in source.rules]
+    base_now = datetime.now(UTC)
     new_count = 0
     filtered_count = 0
-    for entry in entries:
+    kept_count = 0
+    # When a web source carries filter rules, _parse_body returned all matched
+    # links so rules can narrow a multi-section listing page before the
+    # archive cap applies; enforce WEB_MAX_ITEMS on the rule-passing items.
+    cap_kept = WEB_MAX_ITEMS if (source.type == "web" and rules) else None
+    for idx, entry in enumerate(entries):
+        if cap_kept is not None and kept_count >= cap_kept:
+            break
         # Already-stored entries (most of any feed, on most refreshes) are
         # skipped before the rules, not after: their regex pass decided
         # nothing. Same order as the IMAP path below.
         if _already_stored(conn, source_id, entry):
             _repair_stored_body(conn, source_id, entry)
+            kept_count += 1
             continue
         passed, matched = evaluate_rules(_entry_to_raw_article(entry), rules)
         if not passed:
             filtered_count += 1
             continue
-        if _persist_entry(conn, source_id, entry, matched):
+        kept_count += 1
+        # Undated entries (common on scraped listing pages without <time>) get
+        # a page-ordered fallback timestamp equal to fetched_at so they appear
+        # at the top of Unread/All instead of sorting below NULL, and so
+        # hydration knows it may replace it with the article's real date.
+        fallback_ts = (base_now - timedelta(seconds=idx)).isoformat() if entry.published_at is None else None
+        if _persist_entry(conn, source_id, entry, matched, fallback_published_at=fallback_ts):
             new_count += 1
 
     conn.execute(
@@ -312,7 +330,7 @@ def _persist_rss_result(
     }
 
 
-def _parse_body(source: Source, body: bytes) -> list[NormalizedEntry]:
+def _parse_body(source: Source, body: bytes, content_type: str = "") -> list[NormalizedEntry]:
     """rss: the feed document. web: a scraped listing page — the source's
     saved item_selector, or the best auto-detected link group when it has
     none. A web page that yields nothing is an error (layout changed,
@@ -320,11 +338,14 @@ def _parse_body(source: Source, body: bytes) -> list[NormalizedEntry]:
     if source.type != "web":
         return parse_feed(body)
     if source.item_selector:
-        entries = extract_with_selector(body, source.url, source.item_selector)
+        max_items = None if source.rules else WEB_MAX_ITEMS
+        entries = extract_with_selector(
+            body, source.url, source.item_selector, content_type=content_type, max_items=max_items
+        )
         if not entries:
             raise FeedParseError(f"selector {source.item_selector!r} matched no items on the page")
         return entries
-    candidates = extract_candidates(body, source.url, limit=1)
+    candidates = extract_candidates(body, source.url, limit=1, content_type=content_type)
     if not candidates:
         raise FeedParseError("auto-detect matched no items on the page — set item_selector")
     return candidates[0].entries

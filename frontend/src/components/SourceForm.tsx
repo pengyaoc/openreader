@@ -61,6 +61,7 @@ export function SourceForm({ onCancel, onSaved, editingSourceId }: Props) {
   const [queryNewerThanDays, setQueryNewerThanDays] = useState('30')
   const [fetchFullText, setFetchFullText] = useState(false)
   const [itemSelector, setItemSelector] = useState('')
+  const [autoTitle, setAutoTitle] = useState('')
   const [rules, setRules] = useState<Rule[]>([])
   const [loading, setLoading] = useState(isEditing)
   const [saving, setSaving] = useState(false)
@@ -121,7 +122,10 @@ export function SourceForm({ onCancel, onSaved, editingSourceId }: Props) {
   const onWebPick = (pick: WebFeedPick | null) => {
     setUrl(pick?.url ?? '')
     setItemSelector(pick?.selector ?? '')
-    if (pick && !title.trim() && pick.pageTitle) setTitle(pick.pageTitle)
+    if (pick?.pageTitle && (!title.trim() || title === autoTitle)) {
+      setTitle(pick.pageTitle)
+      setAutoTitle(pick.pageTitle)
+    }
   }
 
   const useAdvertisedFeed = (feedUrl: string) => {

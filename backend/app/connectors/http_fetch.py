@@ -12,7 +12,7 @@ USER_AGENT = "reader/0.1 (+https://github.com/pengyao/reader)"
 
 
 class FetchResult:
-    __slots__ = ("status", "body", "etag", "last_modified")
+    __slots__ = ("status", "body", "etag", "last_modified", "content_type")
 
     def __init__(
         self,
@@ -20,11 +20,13 @@ class FetchResult:
         body: bytes | None,
         etag: str | None,
         last_modified: str | None,
+        content_type: str = "",
     ):
         self.status = status
         self.body = body
         self.etag = etag
         self.last_modified = last_modified
+        self.content_type = content_type
 
 
 def conditional_get(
@@ -51,4 +53,5 @@ def conditional_get(
         resp.content,
         resp.headers.get("ETag"),
         resp.headers.get("Last-Modified"),
+        resp.headers.get("Content-Type", ""),
     )

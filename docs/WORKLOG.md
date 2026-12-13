@@ -3764,3 +3764,34 @@ length of its paragraphs, so those blocks boosted the outer wrapper's score.
   (and `pending_status` on thread polling) so the chat panel displays
   "Searching the web…", and resets pre-tool text before the final answer turn.
 - `/api/llm-status` now also reports `"web_search": true|false`.
+
+## 2026-12-12 — Web feed charset decoding, multi-section discovery, and 喷嚏图卦
+
+- Added HTML charset detection and decoding (`backend/app/connectors/encoding.py`)
+  honoring BOM, HTTP `Content-Type` charset, and `<meta charset>` /
+  `<meta http-equiv="Content-Type">` with WHATWG legacy supersets (`gb2312`/`gbk`
+  → `gb18030`, `iso-8859-1` → `cp1252`). Wired through `http_fetch.py`,
+  `webpage.py`, `webfeed.py`, `refresh.py`, and `hydrate.py` so non-UTF-8 pages
+  (such as `dapenti.com`) decode cleanly in preview, refresh, and full-text
+  hydration.
+- Upgraded `connectors/webpage.py` for multi-section listing pages:
+  - Discovers titled section-scoped candidates (heading sibling or wrapped
+    section) with heading-anchored `:has(...)` selectors and human-readable
+    labels (surfaced on `WebFeedBuilder` tabs and used to auto-fill source title).
+  - Ignores `display:none`/`hidden` child elements when reading link titles and
+    expands `...`-truncated link text from matching `title="..."` attributes.
+- Upgraded `api/webfeed.py`: pasting an individual article URL (e.g.
+  `dapenti.com/blog/more.asp?name=xilei&id=197288`) falls back to its parent
+  directory listing page and promotes the labeled section containing that
+  article to Candidate #1.
+- Upgraded `ingest/refresh.py`, `ingest/extract.py`, and `ingest/hydrate.py`:
+  - Evaluates `source.rules` across all selector matches on `type: web` sources
+    before applying the 30-item archive cap.
+  - Assigns page-ordered fallback `published_at` (`== fetched_at`) to undated
+    web entries so they don't sink under `NULL`, and backfills the real
+    publication date from Trafilatura metadata during hydration.
+- Validation: 458 backend tests pass (`test_encoding.py` + new cases across
+  `test_webpage.py`, `test_refresh.py`, `test_hydrate.py`, `test_api.py`);
+  frontend `tsc`, `oxlint`, and `vite build` pass cleanly; live smoke test
+  against `dapenti.com` refreshed and hydrated all 14 recent 喷嚏图卦 entries
+  with dates and proxied images.

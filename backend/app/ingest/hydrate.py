@@ -24,9 +24,10 @@ from typing import Callable
 
 import httpx
 
+from app.connectors.encoding import decode_html
 from app.connectors.http_fetch import USER_AGENT
 from app.db import connect
-from app.ingest.extract import extract_readable
+from app.ingest.extract import extract_published_at, extract_readable
 from app.ingest.textutil import EXCERPT_LIMIT, plain_text_excerpt, proxy_image_urls
 
 _SUBSTANTIAL_LEN = 600
@@ -78,6 +79,14 @@ _shared_client: httpx.Client | None = None
 _shared_client_lock = threading.Lock()
 
 
+def _decode_response(resp) -> str:
+    content = getattr(resp, "content", None)
+    if isinstance(content, (bytes, bytearray)):
+        headers = getattr(resp, "headers", None) or {}
+        return decode_html(bytes(content), headers.get("Content-Type", ""))
+    return resp.text
+
+
 def _default_fetcher(url: str, timeout: float) -> str:
     """The on-open fetch's fetcher. One pooled client for the process
     (httpx.Client is thread-safe), so opening several articles from the
@@ -90,7 +99,7 @@ def _default_fetcher(url: str, timeout: float) -> str:
         client = _shared_client
     resp = client.get(url, timeout=timeout)
     resp.raise_for_status()
-    return resp.text
+    return _decode_response(resp)
 
 
 def _client_fetcher(client: httpx.Client) -> Fetcher:
@@ -101,9 +110,34 @@ def _client_fetcher(client: httpx.Client) -> Fetcher:
     def fetch(url: str, timeout: float) -> str:
         resp = client.get(url, timeout=timeout)
         resp.raise_for_status()
-        return resp.text
+        return _decode_response(resp)
 
     return fetch
+
+
+def _fetch_and_extract_with_date(
+    url: str,
+    timeout: float,
+    fetcher: Fetcher | None = None,
+    content_selector: str | None = None,
+    *,
+    want_date: bool = False,
+) -> tuple[str, str | None]:
+    """Pure network + parsing step, no DB — safe to run concurrently across a
+    thread pool. Returns ("", None) on any failure. Extracts the page's publish
+    date only when the article has no authoritative date yet."""
+    if fetch_and_extract is not _default_fetch_and_extract:
+        return fetch_and_extract(url, timeout, fetcher, content_selector), None
+    fetcher = fetcher or _default_fetcher
+    try:
+        page_html = fetcher(url, timeout)
+        extracted = proxy_image_urls(
+            extract_readable(page_html, base_url=url, content_selector=content_selector)
+        )
+        published_at = extract_published_at(page_html, base_url=url) if (extracted and want_date) else None
+        return extracted, published_at
+    except Exception:  # noqa: BLE001 — any failure falls back to the excerpt
+        return "", None
 
 
 def fetch_and_extract(
@@ -113,14 +147,11 @@ def fetch_and_extract(
     safe to run concurrently across a thread pool. Returns "" (never
     raises) on any failure, mirroring hydrate_article's existing
     any-exception-falls-back-to-excerpt behavior."""
-    fetcher = fetcher or _default_fetcher
-    try:
-        page_html = fetcher(url, timeout)
-        return proxy_image_urls(
-            extract_readable(page_html, base_url=url, content_selector=content_selector)
-        )
-    except Exception:  # noqa: BLE001 — any failure falls back to the excerpt
-        return ""
+    extracted, _ = _fetch_and_extract_with_date(url, timeout, fetcher, content_selector)
+    return extracted
+
+
+_default_fetch_and_extract = fetch_and_extract
 
 
 def hydrate_article(
@@ -134,13 +165,13 @@ def hydrate_article(
     """Returns {"content_html": str} — either the existing/hydrated content,
     or "" to signal the caller should fall back to the stored excerpt."""
     row = conn.execute(
-        "SELECT url, content_html, hydrated_at, hydrate_failed_at FROM articles WHERE id = ?",
+        "SELECT url, content_html, hydrated_at, hydrate_failed_at, published_at, fetched_at FROM articles WHERE id = ?",
         (article_id,),
     ).fetchone()
     if row is None:
         return {"content_html": ""}
 
-    url, content_html, hydrated_at, hydrate_failed_at = row
+    url, content_html, hydrated_at, hydrate_failed_at, published_at, fetched_at = row
 
     if hydrated_at is not None or hydrate_failed_at is not None:
         return {"content_html": content_html or ""}
@@ -152,14 +183,24 @@ def hydrate_article(
         return {"content_html": content_html or ""}
 
     now = datetime.now(UTC).isoformat()
-    extracted = fetch_and_extract(url, timeout, fetcher, content_selector)
+    want_date = published_at is None or (fetched_at is not None and published_at == fetched_at)
+    extracted, page_date = _fetch_and_extract_with_date(
+        url, timeout, fetcher, content_selector, want_date=want_date
+    )
 
     if extracted:
-        updated = conn.execute(
-            """UPDATE articles SET content_html = ?, excerpt = ?, hydrated_at = ?
-               WHERE id = ? AND hydrated_at IS NULL AND hydrate_failed_at IS NULL""",
-            (extracted, plain_text_excerpt(extracted, limit=EXCERPT_LIMIT), now, article_id),
-        )
+        if page_date and want_date:
+            updated = conn.execute(
+                """UPDATE articles SET content_html = ?, excerpt = ?, hydrated_at = ?, published_at = ?
+                   WHERE id = ? AND hydrated_at IS NULL AND hydrate_failed_at IS NULL""",
+                (extracted, plain_text_excerpt(extracted, limit=EXCERPT_LIMIT), now, page_date, article_id),
+            )
+        else:
+            updated = conn.execute(
+                """UPDATE articles SET content_html = ?, excerpt = ?, hydrated_at = ?
+                   WHERE id = ? AND hydrated_at IS NULL AND hydrate_failed_at IS NULL""",
+                (extracted, plain_text_excerpt(extracted, limit=EXCERPT_LIMIT), now, article_id),
+            )
     else:
         updated = conn.execute(
             """UPDATE articles SET hydrate_failed_at = ?
@@ -226,7 +267,7 @@ def hydrate_pending(
     placeholders = ", ".join("?" for _ in eligible_keys)
     rows = conn.execute(
         f"""
-        SELECT a.id, a.url, a.content_html, s.key
+        SELECT a.id, a.url, a.content_html, s.key, a.published_at, a.fetched_at
         FROM articles a
         JOIN sources s ON s.id = a.source_id
         WHERE a.origin = 'feed'
@@ -238,12 +279,16 @@ def hydrate_pending(
         """,
         [_TEASER_SCAN_LEN, *eligible_keys],
     ).fetchall()
-    rows = [(i, u, k) for i, u, html, k in rows if needs_full_text(html)][:limit]
+    rows = [
+        (i, u, k, pub is None or (fetched is not None and pub == fetched))
+        for i, u, html, k, pub, fetched in rows
+        if needs_full_text(html)
+    ][:limit]
     if not rows:
         return 0
 
     # Network+parse fan-out happens off the calling connection entirely —
-    # fetch_and_extract is pure, and every write happens here on the
+    # _fetch_and_extract_with_date is pure, and every write happens here on the
     # calling thread, avoiding any cross-thread sqlite3 connection use.
     # Each result is written as soon as its fetch finishes rather than after
     # the whole batch (2026-10-27): a batch is up to 100 fetches with 5s
@@ -252,23 +297,37 @@ def hydrate_pending(
     hydrated = 0
     with concurrent.futures.ThreadPoolExecutor(max_workers=_HYDRATE_CONCURRENCY) as pool:
         futures = {
-            pool.submit(fetch_and_extract, url, timeout, fetcher, content_selectors.get(key)): article_id
-            for article_id, url, key in rows
+            pool.submit(
+                _fetch_and_extract_with_date,
+                url,
+                timeout,
+                fetcher,
+                content_selectors.get(key),
+                want_date=want_date,
+            ): (article_id, want_date)
+            for article_id, url, key, want_date in rows
             if url
         }
         for fut in concurrent.futures.as_completed(futures):
-            article_id = futures[fut]
-            extracted = fut.result()
+            article_id, want_date = futures[fut]
+            extracted, page_date = fut.result()
             now = datetime.now(UTC).isoformat()
             # The hydrated_at/hydrate_failed_at IS NULL guard: an on-open
             # fetch may have settled this article while its batch fetch was
             # in flight, and the first result written stays.
             if extracted:
-                cur = conn.execute(
-                    """UPDATE articles SET content_html = ?, excerpt = ?, hydrated_at = ?
-                       WHERE id = ? AND hydrated_at IS NULL AND hydrate_failed_at IS NULL""",
-                    (extracted, plain_text_excerpt(extracted, limit=EXCERPT_LIMIT), now, article_id),
-                )
+                if page_date and want_date:
+                    cur = conn.execute(
+                        """UPDATE articles SET content_html = ?, excerpt = ?, hydrated_at = ?, published_at = ?
+                           WHERE id = ? AND hydrated_at IS NULL AND hydrate_failed_at IS NULL""",
+                        (extracted, plain_text_excerpt(extracted, limit=EXCERPT_LIMIT), now, page_date, article_id),
+                    )
+                else:
+                    cur = conn.execute(
+                        """UPDATE articles SET content_html = ?, excerpt = ?, hydrated_at = ?
+                           WHERE id = ? AND hydrated_at IS NULL AND hydrate_failed_at IS NULL""",
+                        (extracted, plain_text_excerpt(extracted, limit=EXCERPT_LIMIT), now, article_id),
+                    )
                 hydrated += cur.rowcount
             else:
                 conn.execute(

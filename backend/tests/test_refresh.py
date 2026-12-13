@@ -1015,3 +1015,42 @@ def test_refresh_rebuilds_stored_body_of_entry_with_wordpress_emojis(tmp_path):
     assert report["sources"][0]["new"] == 0
     body = conn.execute("SELECT content_html FROM articles").fetchone()[0]
     assert body == "<p>🔐 Headline</p>"
+
+
+def test_web_source_evaluates_rules_before_applying_item_cap(tmp_path):
+    # A multi-section page can list 35+ links before the target section starts;
+    # include rules must filter all matches before the 30-item cap applies.
+    conn = connect(tmp_path / "reader.db")
+    init_schema(conn)
+    noise = "".join(f'<li><a href="/p/other-{i}">Other story number {i}</a></li>' for i in range(35))
+    wanted = "".join(
+        f'<li><a href="/p/tugua-{i}">【喷嚏图卦202612{10 + i:02d}】今日新闻第{i}条</a></li>' for i in range(3)
+    )
+    html = (
+        '<html><head><meta http-equiv="Content-Type" content="text/html; charset=gb2312"></head>'
+        f"<body><ul>{noise}{wanted}</ul></body></html>"
+    ).encode("gb18030")
+    source = Source(
+        key="dapenti",
+        type="web",
+        title="喷嚏图卦",
+        folder="News",
+        url="https://www.dapenti.com/blog/index.asp",
+        item_selector="ul > li > a",
+        rules=[Rule(action="include", field="title", pattern="喷嚏图卦")],
+    )
+
+    report = refresh_all(conn, [source], fetcher=make_fetcher({"dapenti": html}), hydrate=False)
+
+    assert report["sources"][0]["new"] == 3
+    rows = conn.execute(
+        "SELECT title, published_at, fetched_at FROM articles ORDER BY published_at DESC"
+    ).fetchall()
+    assert [r[0] for r in rows] == [
+        "【喷嚏图卦20261210】今日新闻第0条",
+        "【喷嚏图卦20261211】今日新闻第1条",
+        "【喷嚏图卦20261212】今日新闻第2条",
+    ]
+    # Undated web items get a descending fallback published_at == fetched_at
+    # (never NULL, preserving page order until hydration extracts real dates).
+    assert all(r[1] is not None and r[1] == r[2] for r in rows)

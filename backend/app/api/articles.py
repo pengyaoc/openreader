@@ -74,11 +74,17 @@ async def list_articles(request: Request) -> JSONResponse:
 def _refresh_hydration_fields(conn: sqlite3.Connection, article: dict) -> None:
     """Read the persisted body and metadata together after hydration."""
     row = conn.execute(
-        "SELECT content_html, excerpt, hydrated_at, hydrate_failed_at FROM articles WHERE id = ?",
+        "SELECT content_html, excerpt, hydrated_at, hydrate_failed_at, published_at FROM articles WHERE id = ?",
         (article["id"],),
     ).fetchone()
     if row is not None:
-        article["content_html"], article["excerpt"], article["hydrated_at"], article["hydrate_failed_at"] = row
+        (
+            article["content_html"],
+            article["excerpt"],
+            article["hydrated_at"],
+            article["hydrate_failed_at"],
+            article["published_at"],
+        ) = row
 
 
 def _needs_article_hydration(article: dict) -> bool:

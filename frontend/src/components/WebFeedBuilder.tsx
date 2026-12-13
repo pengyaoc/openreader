@@ -47,6 +47,7 @@ function formatDate(iso: string | null): string {
 function candidateLabel(preview: WebFeedPreview, index: number): string {
   const candidate = preview.candidates[index]
   if (candidate.custom) return 'Your selector'
+  if (candidate.label) return candidate.label
   const autoIndex = index - (preview.candidates[0]?.custom ? 1 : 0)
   return autoIndex === 0 ? 'Best match' : `Option ${autoIndex + 1}`
 }
@@ -70,7 +71,7 @@ export function WebFeedBuilder({ initialUrl = '', initialSelector = '', onPick, 
     const candidate = p.candidates[index]
     onPick(
       candidate && candidate.count > 0
-        ? { url: p.final_url, selector: candidate.selector, pageTitle: p.page_title }
+        ? { url: p.final_url, selector: candidate.selector, pageTitle: candidate.label || p.page_title }
         : null,
     )
   }

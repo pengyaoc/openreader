@@ -185,6 +185,7 @@ export interface WebFeedItem {
 export interface WebFeedCandidate {
   selector: string
   custom: boolean
+  label?: string | null
   count: number
   items: WebFeedItem[]
 }
