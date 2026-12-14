@@ -52,6 +52,21 @@ sources:
     folder: Investing
     fetch_full_text: true
 
+  # content_selector names the article body on the source's own pages for
+  # full-text extraction, instead of the generic density heuristic. Use it
+  # when the heuristic drops content: here it cut the link-only author lines
+  # that separate each reposted Weibo post, merging unrelated posts together.
+  - key: xilei
+    type: web
+    title: 喷嚏图卦
+    url: https://www.dapenti.com/blog/index-responsive-new.asp
+    item_selector: 'div.section-head:has(a[href*="channel=tugua"]) + div.section-content > ul > li > a'
+    content_selector: article#article-content
+    folder: Reading
+    fetch_full_text: true
+    rules:
+      - { action: include, field: title, pattern: "【喷嚏图卦" }
+
   # An IMAP source: reads a mailbox over READER_IMAP_HOST/_USER/_PASSWORD
   # (an app password, not OAuth — no re-auth or token expiry to manage).
   # `query` uses Gmail-search-style syntax (from:/subject:/newer_than:)

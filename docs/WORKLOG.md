@@ -3795,3 +3795,21 @@ length of its paragraphs, so those blocks boosted the outer wrapper's score.
   frontend `tsc`, `oxlint`, and `vite build` pass cleanly; live smoke test
   against `dapenti.com` refreshed and hydrated all 14 recent 喷嚏图卦 entries
   with dates and proxied images.
+
+## 2026-12-13 — 喷嚏图卦 merged unrelated posts under one heading
+
+*"I see different content under one bulletpoint. See [19]."* Under a
+numbered item, dapenti stacks several reposted Weibo posts, each introduced
+by a link-only author paragraph (`<p><a>阑夕</a></p>`). Trafilatura dropped
+those paragraphs (and one `<div>`-wrapped post) whatever its precision or
+recall settings, so a DeepSeek post ran straight into an essay on the
+Liang murder.
+
+- Live `feeds.yaml` (VM only): source `xilei` now sets
+  `content_selector: article#article-content`, the page's own body
+  container, bypassing Trafilatura. Service restarted; the 15 already
+  hydrated dapenti articles (2295–2309) re-extracted with it. Backups:
+  `feeds.yaml.bak-20261213-dapenti-selector`,
+  `reader.db.bak-20261213-dapenti-selector`.
+- `config/feeds.example.yaml`: added the same source as a
+  `content_selector` example. No code change.
