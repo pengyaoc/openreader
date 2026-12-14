@@ -15,13 +15,19 @@ from selectolax.parser import HTMLParser
 _ALLOWED_TAGS = {
     "p", "br", "b", "strong", "i", "em", "a", "img", "figure", "figcaption",
     "h1", "h2", "h3", "h4", "ul", "ol", "li", "blockquote", "pre", "code",
-    "table", "thead", "tbody", "tr", "th", "td", "hr", "span",
+    "table", "caption", "thead", "tbody", "tfoot", "tr", "th", "td", "hr", "span",
+    "sup", "sub",
 }
+# Data tables: spans keep the grid aligned, `align` keeps numeric columns
+# right-aligned the way the source set them.
+_CELL_ATTRIBUTES = {"colspan", "rowspan", "align", "scope"}
 _ALLOWED_ATTRIBUTES = {
     "a": {"href", "title"},
     # width: the source's declared display width, normalized to plain px
     # by _apply_inline_presentation (the reader CSS caps it at 100%).
     "img": {"src", "alt", "title", "width"},
+    "td": _CELL_ATTRIBUTES,
+    "th": _CELL_ATTRIBUTES,
 }
 
 # Auto-generated feeds (hnrss.org and similar) often emit a "description"

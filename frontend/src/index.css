@@ -1408,6 +1408,48 @@ html:has(.reader-overlay) {
   max-width: 100%;
 }
 
+/* Data tables (ones with header cells, or set as a figure) get a grid.
+   Newsletter layout tables almost never use <th>, so they keep rendering
+   borderless. `align` is the source's own column alignment, kept at ingest. */
+.reader-body :is(table:has(th), figure table) {
+  font-family: var(--font-ui);
+  font-size: 0.8em;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+}
+.reader-body :is(table:has(th), figure table) :is(td, th) {
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+.reader-body :is(table:has(th), figure table) th {
+  font-weight: 600;
+  border-bottom-color: var(--line-strong);
+}
+.reader-body :is(table:has(th), figure table) th:not([align]) {
+  text-align: left;
+}
+.reader-body :is(table:has(th), figure table) :is(td, th):first-child {
+  padding-left: 0;
+}
+.reader-body :is(table:has(th), figure table) :is(td, th):last-child {
+  padding-right: 0;
+}
+
+.reader-body figure {
+  margin: 0 0 var(--read-paragraph-gap);
+}
+.reader-body figure img,
+.reader-body figure table {
+  margin-bottom: 10px;
+}
+.reader-body figcaption {
+  font-family: var(--font-ui);
+  font-size: 0.8em;
+  line-height: 1.5;
+  color: var(--ink-dim);
+}
+
 .reader-body pre {
   background: var(--bg-raised);
   border: 1px solid var(--line);

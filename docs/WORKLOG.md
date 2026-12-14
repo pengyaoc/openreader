@@ -3813,3 +3813,27 @@ Liang murder.
   `reader.db.bak-20261213-dapenti-selector`.
 - `config/feeds.example.yaml`: added the same source as a
   `content_selector` example. No code change.
+
+## 2026-12-13 — Paper page lost its tables, figure and captions
+
+*"This didn't parse the original site well. There is no figure … Table
+format can also be supported better."* (sid.ai research paper, article
+2317.) Trafilatura dropped `<thead>` and cell `align`, and split each
+`<figcaption>` into a paragraph per inline link. Figure 1 is a chart drawn
+client-side into an empty `<div>`, so there was nothing to show.
+
+- `extract.py`: before Trafilatura runs, data tables (no nested table,
+  ≥2 rows, cells ≤400 chars), figures holding one, and figures with no
+  media are swapped for placeholder paragraphs and restored afterwards.
+  Trafilatura still decides whether each belongs to the article. A
+  media-less figure keeps its caption plus a link to the figure on the
+  original page. Falls back to plain extraction if the placeholder pass
+  returns nothing.
+- Sanitizer keeps `colspan`/`rowspan`/`align`/`scope` on cells and allows
+  `caption`, `tfoot`, `sup`, `sub`.
+- CSS: tables with `<th>` or inside a figure get padding, row rules and
+  tabular numerals; newsletter layout tables (no `<th>`) stay borderless.
+  Figcaptions are smaller and dimmed; figures lose the UA 40px indent.
+- Sidenote footnotes still render inline; left as is per the request.
+- Validation: 462 backend tests (4 new in `test_extract.py`); rendered the
+  live page's new extraction with the reader CSS and checked it.

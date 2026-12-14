@@ -183,3 +183,67 @@ def test_extract_sspai_comment_list_without_comments_leaves_nothing():
     result = extract_readable(html)
     assert "blockquote" not in result
     assert "全部讨论" not in result
+
+
+def _paper(body: str) -> str:
+    """An article page with enough prose around `body` for Trafilatura to
+    treat it as the main content."""
+    prose = (
+        "<p>We measured how much text each source produced over the years and compared "
+        "the totals against one another with a consistent method across every year.</p>"
+    )
+    return f"""<html><body><nav><a href="/">Home</a></nav><article>
+      <h1>Counting the words</h1>{prose}{body}{prose}
+      <p>The rest of the paper explains the method in detail and discusses what the numbers imply.</p>
+    </article><footer>Copyright 2026</footer></body></html>"""
+
+
+_DATA_TABLE = (
+    '<table><thead><tr><th>Metric</th><th align="right">2025</th></tr></thead>'
+    '<tbody><tr><td>Tokens</td><td align="right">30.61</td></tr>'
+    '<tr><td colspan="2">Total</td></tr></tbody></table>'
+)
+
+
+def test_extract_keeps_data_table_header_alignment_and_spans():
+    result = extract_readable(_paper(_DATA_TABLE))
+    assert '<thead><tr><th>Metric</th><th align="right">2025</th></tr></thead>' in result
+    assert '<td align="right">30.61</td>' in result
+    assert '<td colspan="2">Total</td>' in result
+    assert "We measured how much text" in result
+    assert "Home" not in result and "Copyright" not in result
+
+
+def test_extract_keeps_a_table_figure_caption_whole():
+    figure = (
+        f'<figure id="table-1">{_DATA_TABLE}<figcaption><strong>Table 1:</strong> Totals from '
+        '<a href="/data">the dataset</a> and <a href="#notes">the notes</a>.</figcaption></figure>'
+    )
+    result = extract_readable(_paper(figure), base_url="https://site.example/paper")
+    caption = HTMLParser(result).css_first("figure figcaption")
+    assert caption is not None
+    assert caption.text(deep=True) == "Table 1: Totals from the dataset and the notes."
+    assert 'href="https://site.example/data"' in caption.html
+    assert 'href="https://site.example/paper#notes"' in caption.html
+
+
+def test_extract_script_drawn_figure_keeps_caption_and_links_to_the_original():
+    figure = (
+        '<figure id="figure-1"><div class="figure-plot" data-chart="totals"></div>'
+        '<figcaption><strong>Figure 1:</strong> Totals by year (<a href="#table-1">Table 1</a>).</figcaption></figure>'
+    )
+    result = extract_readable(_paper(figure), base_url="https://site.example/paper")
+    held = HTMLParser(result).css_first("figure")
+    assert held is not None
+    assert held.css_first("figcaption").text(deep=True) == "Figure 1: Totals by year (Table 1)."
+    assert held.css_first("p a").attributes["href"] == "https://site.example/paper#figure-1"
+
+
+def test_extract_leaves_nested_layout_tables_to_trafilatura():
+    layout = (
+        "<table><tr><td><table><tr><td>Inner layout cell with real words in it.</td></tr>"
+        "<tr><td>Another inner layout cell.</td></tr></table></td></tr></table>"
+    )
+    result = extract_readable(_paper(layout))
+    assert "openreaderblock" not in result
+    assert "We measured how much text" in result
