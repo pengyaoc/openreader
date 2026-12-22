@@ -40,6 +40,14 @@ interface Props {
 function fullDate(iso: string | null): string {
   if (!iso) return ''
   const d = new Date(iso)
+  // Under a day old: show the same relative age the article list shows
+  // (same rounding as ArticleList's timeAgo), so "6h" there reads "6h ago"
+  // here instead of a vaguer "Today".
+  const diffMin = Math.round((Date.now() - d.getTime()) / 60000)
+  if (diffMin < 1) return 'Just now'
+  if (diffMin < 60) return `${diffMin}m ago`
+  const diffHr = Math.round(diffMin / 60)
+  if (diffHr < 24) return `${diffHr}h ago`
   // Compare local calendar days, not 24h windows, so 11pm yesterday still
   // reads "Yesterday" at 1am today.
   const startOfDay = (t: Date) => new Date(t.getFullYear(), t.getMonth(), t.getDate()).getTime()
