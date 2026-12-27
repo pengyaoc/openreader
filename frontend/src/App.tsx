@@ -109,17 +109,24 @@ function patchArticleCaches(qc: QueryClient, id: number, patch: Partial<Article>
   qc.setQueryData<Article>(['article', id], (prev) => (prev ? { ...prev, ...patch } : prev))
 }
 
+function hasSettledBody(article: Article): boolean {
+  return article.hydrated_at != null || (!!article.content_html && article.hydrate_failed_at == null)
+}
+
 // Shared by the open-article query and the neighbor prefetch below, so a
 // prefetched article lands under exactly the key and cache policy the
 // reader will look it up with. An article body never changes after
 // hydration (read/star mutations patch the cache in place — see
-// patchArticleCaches), so once fetched there's no reason to ever refetch or
-// evict it just from time passing.
+// patchArticleCaches), so once it's there, there's no reason to refetch it
+// just from time passing. A body that is missing, or whose full-text fetch
+// failed, can still arrive: the server retries it, partly when this GET asks
+// for it. So that response is always stale, and reopening refetches it.
 function articleQueryOptions(id: number) {
   return {
     queryKey: ['article', id],
     queryFn: () => api.article(id),
-    staleTime: Infinity,
+    staleTime: (query: { state: { data?: Article } }) =>
+      query.state.data && !hasSettledBody(query.state.data) ? 0 : Infinity,
     gcTime: 30 * 60 * 1000,
   }
 }

@@ -65,6 +65,10 @@ export interface Article {
   excerpt: string
   content_html: string
   top_image_path: string | null
+  // When the full-text fetch succeeded / last failed. A later success leaves
+  // hydrate_failed_at set, so check hydrated_at first.
+  hydrated_at: string | null
+  hydrate_failed_at: string | null
   matched_rule: string | null
   origin: ArticleOrigin
   is_read: boolean

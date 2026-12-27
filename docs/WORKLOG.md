@@ -3883,3 +3883,18 @@ pd-standard disk, and the next request had to read it back.
   `majflt_delta` values and the unit's "memory swap peak" journal line.
 - Undo: delete the drop-in and restart openreader; delete the two /etc
   files and reboot.
+
+## 2026-12-26 (cont.) — Reopening an empty article refetches it
+
+Article 2502 still opened empty after the retry fix. The access log showed
+the reopens sent `/read` and `/chat` but no `GET /api/articles/2502`: the
+frontend cached every article response with `staleTime: Infinity`, so the
+tab kept the empty response from the first open. That also meant reopening
+never triggered the server's on-open retry.
+
+- `articleQueryOptions` keeps `Infinity` only for a settled body (hydrated,
+  or feed content with no failed fetch). Anything else is always stale, so
+  reopening it, or prefetching it as a neighbor, asks the server again.
+- Checked in a browser against a stub API whose first response is a failed
+  hydration: before, one GET and empty on every reopen; after, the body
+  appears on reopen and settled articles are still fetched only once.
