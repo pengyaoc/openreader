@@ -3898,3 +3898,18 @@ never triggered the server's on-open retry.
 - Checked in a browser against a stub API whose first response is a failed
   hydration: before, one GET and empty on every reopen; after, the body
   appears on reopen and settled articles are still fetched only once.
+
+## 2026-12-26 (cont.) — LessWrong articles extracted as "x"
+
+Article 2500 opened with "x" as its whole body, stored as a successful
+hydration. Article 2033, the only other LessWrong post, had the same. Two
+causes, both in the page's markup:
+
+- React streaming: the post arrives in `<div hidden id="S:2">` and an inline
+  `$RS`/`$RC` script moves it into place. We drop hidden elements, so only an
+  invisible "x" marker was left. `_place_streamed_content` now applies those
+  swaps before extraction, for any site that streams this way.
+- The post sits in `<div class="commentOnSelection">`, and Trafilatura
+  discards classes starting with "comment". That class is removed first.
+- Rows already stored as "x" have `hydrated_at` set, so they are never
+  refetched on their own; their hydration fields need resetting after deploy.

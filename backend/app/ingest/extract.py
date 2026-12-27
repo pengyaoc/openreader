@@ -15,6 +15,60 @@ from app.ingest.textutil import prepare_reader_html, sanitize_html
 _NOISE_TAGS = ("nav", "header", "footer", "aside", "script", "style", "form", "iframe")
 
 
+# The calls React's streaming server render emits to put late content in place:
+# $RC/$RR("B:n", "S:n") fill a Suspense boundary, $RS("S:n", "P:n") a segment.
+_STREAM_SWAP = re.compile(r'''\$R([CRS])\(\s*"([^"]+)"\s*,\s*"([^"]+)"''')
+
+
+# LessWrong and its sister forums wrap the whole post in this select-to-comment
+# <div>. Trafilatura discards any element whose class starts with "comment".
+_SELECT_TO_COMMENT_CLASS = 'class="commentOnSelection"'
+
+
+def _place_streamed_content(html: str) -> str:
+    """Does what React's inline scripts would do in a browser: content that
+    wasn't ready with the page shell arrives in a <div hidden id="S:n"> and is
+    swapped in for a <template> placeholder. Left hidden, the whole article is
+    dropped as not shown."""
+    swaps = _STREAM_SWAP.findall(html)
+    if not swaps:
+        return html
+    tree = HTMLParser(html)
+    for kind, first, second in swaps:
+        content_id, slot_id = (first, second) if kind == "S" else (second, first)
+        content = tree.css_first(f'div[hidden][id="{content_id}"]')
+        slot = tree.css_first(f'template[id="{slot_id}"]')
+        if content is None or slot is None:
+            continue
+        if kind != "S":
+            _drop_suspense_fallback(slot)
+        del content.attrs["hidden"]
+        slot.replace_with(content)  # inserts a copy
+        content.decompose()
+    return tree.html or html
+
+
+def _drop_suspense_fallback(slot) -> None:
+    """Removes the loading state after a boundary's <template>, up to the
+    <!--/$--> closing the boundary. Boundaries nest, hence the depth."""
+    fallback, depth, node = [], 0, slot.next
+    while node is not None:
+        if node.tag == "_comment":
+            marker = (node.html or "")[4:-3]
+            if marker == "/$":
+                if depth == 0:
+                    break
+                depth -= 1
+            elif marker in ("$", "$?", "$!", "$~"):
+                depth += 1
+        fallback.append(node)
+        node = node.next
+    else:
+        return  # no closing marker: leave the page alone
+    for node in fallback:
+        node.decompose()
+
+
 def _resolve_urls(node, base_url: str) -> None:
     """Rewrites relative src/href attributes to absolute URLs against the
     article's own page — otherwise they'd resolve against our app's origin
@@ -119,6 +173,7 @@ def extract_readable(
     A configured selector takes precedence and keeps all nonempty matches in
     page order. Relative image and link URLs resolve against the page URL.
     """
+    html = _place_streamed_content(html)
     if content_selector:
         tree = HTMLParser(html)
         for tag in _NOISE_TAGS:
@@ -131,7 +186,7 @@ def extract_readable(
                     _resolve_urls(node, base_url)
             return sanitize_html("".join(node.html or "" for node in matches))
 
-    prepared = prepare_reader_html(html, full_document=True)
+    prepared = prepare_reader_html(html, full_document=True).replace(_SELECT_TO_COMMENT_CLASS, "")
     tree = HTMLParser(prepared)
     held = _hold_out_blocks(tree, base_url)
     if held:

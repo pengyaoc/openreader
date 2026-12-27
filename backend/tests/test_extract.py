@@ -247,3 +247,56 @@ def test_extract_leaves_nested_layout_tables_to_trafilatura():
     result = extract_readable(_paper(layout))
     assert "openreaderblock" not in result
     assert "We measured how much text" in result
+
+
+# React's streaming server render (Next.js, LessWrong): content that wasn't
+# ready with the page shell arrives in a hidden <div id="S:n">, and an inline
+# script swaps it in for a <template> placeholder.
+_STREAMED_PAGE = """<html><body>
+  <!--$--><div style="opacity:0.001;position:absolute;top:0;left:0">x</div><!--/$-->
+  <div class="page"><!--$?--><template id="B:1"></template><div class="spinner"><p>Loading the post, please wait.</p></div><!--/$--></div>
+  <div hidden id="S:1"><div class="post"><h1>Restoring a telescope</h1><template id="P:2"></template></div></div>
+  <div hidden id="S:2"><div id="postContent">
+    <p>We restored an old telescope with a dented mirror and a mount that had spent years in an unheated shed.</p>
+    <p>First we replaced the worn gears and aligned the mirror, checking how each adjustment changed the image.</p>
+    <!--$?--><template id="B:3"></template><!--/$-->
+    <p>After dark, we set up on a hillside beyond the streetlights, where the faint rings of Saturn were easy to see.</p>
+  </div></div>
+  <script>$RS=function(a,b){};$RS("S:2","P:2")</script>
+  <script>$RC=function(a,b){};$RC("B:1","S:1")</script>
+  <div hidden id="S:3"><p>The mirror took three attempts to align, because the old screws had rusted into their mounts.</p></div>
+  <script>$RC("B:3","S:3")</script>
+  <div hidden><p>This paragraph was hidden by the publisher and is not part of the streamed article.</p></div>
+</body></html>"""
+
+
+def test_extract_puts_streamed_react_content_in_place():
+    result = extract_readable(_STREAMED_PAGE)
+    positions = [
+        result.find(text)
+        for text in ("dented mirror", "worn gears", "three attempts", "rings of Saturn")
+    ]
+    assert -1 not in positions
+    assert positions == sorted(positions)
+    assert "Loading the post" not in result
+    assert "hidden by the publisher" not in result
+
+
+def test_content_selector_sees_streamed_react_content_in_place():
+    result = extract_readable(_STREAMED_PAGE, content_selector="#postContent")
+    assert result.find("worn gears") < result.find("three attempts") < result.find("rings of Saturn")
+    assert "three attempts" in result
+
+
+def test_extract_keeps_an_article_inside_lesswrongs_select_to_comment_wrapper():
+    html = """<html><body><div class="PostsPage-postContent"><div class="commentOnSelection"><div id="postContent">
+      <p>We restored an old telescope with a dented mirror and a mount that had spent years in an unheated shed.</p>
+      <p>First we replaced the worn gears and aligned the mirror, checking how each adjustment changed the image.</p>
+      <p>After dark, we set up on a hillside beyond the streetlights, where the faint rings of Saturn were easy to see.</p>
+    </div></div></div>
+    <div class="comments-section"><div class="comment"><p>Great write-up, I have the same telescope sitting in my garage at home.</p></div></div>
+    </body></html>"""
+    result = extract_readable(html)
+    assert "dented mirror" in result
+    assert "rings of Saturn" in result
+    assert "Great write-up" not in result
