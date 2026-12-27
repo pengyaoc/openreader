@@ -3860,3 +3860,26 @@ path swallowed the exception without logging, so the cause was lost.
   next retry time or the give-up.
 - Adding the column triggers `_move_bodies_to_row_end`'s one-time table
   rebuild on startup, keeping the bodies last.
+
+## 2026-12-26 (cont.) — VM swapping: malloc arenas and zram
+
+Requests after an idle spell took 7-10s with ~2,000 major faults each.
+Between restarts the service built up as much as 326 MB of swap on the
+pd-standard disk, and the next request had to read it back.
+
+- Cause: glibc gives threads separate malloc arenas, which fragment across
+  the refresh/hydrate pools. A/B on the VM (8 cycles of DB reads plus 25
+  threaded extractions, 32 MB baseline): 142 MB and still growing by
+  default, 97 MB and nearly flat with `MALLOC_ARENA_MAX=2`. Cutting SQLite's
+  `cache_size` from 16 MB to 4 MB made little difference, so it stays.
+- VM-only drop-in `~openreader/.config/systemd/user/openreader.service.d/memory.conf`
+  (not managed by deploy.sh): sets `MALLOC_ARENA_MAX=2` and runs the venv's
+  uvicorn directly, dropping the resident `uv run` wrapper.
+- VM-wide: `systemd-zram-generator`, half of RAM, zstd, priority 100
+  (`/etc/systemd/zram-generator.conf`); `/swapfile` remains as overflow.
+  `/etc/sysctl.d/99-zz-zram.conf` sets swappiness 100 (was 10) and
+  page-cluster 0.
+- Not yet confirmed over days of real refreshes. Check the `TIMING`
+  `majflt_delta` values and the unit's "memory swap peak" journal line.
+- Undo: delete the drop-in and restart openreader; delete the two /etc
+  files and reboot.
