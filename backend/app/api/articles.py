@@ -15,7 +15,7 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 from app import settings, store
 from app.api._common import AnonymousUserError, current_user_id, require_user_id
 from app.db import run_off_thread
-from app.ingest.hydrate import hydrate_article, needs_full_text
+from app.ingest.hydrate import hydrate_article, needs_full_text, retry_due
 from app.ingest.textutil import reading_text
 from app.chat import chat_turn
 from app.claude_cli import CLAUDE_SLOT, DEADLINE_S, ClaudeError
@@ -74,7 +74,8 @@ async def list_articles(request: Request) -> JSONResponse:
 def _refresh_hydration_fields(conn: sqlite3.Connection, article: dict) -> None:
     """Read the persisted body and metadata together after hydration."""
     row = conn.execute(
-        "SELECT content_html, excerpt, hydrated_at, hydrate_failed_at, published_at FROM articles WHERE id = ?",
+        """SELECT content_html, excerpt, hydrated_at, hydrate_failed_at, hydrate_attempts, published_at
+           FROM articles WHERE id = ?""",
         (article["id"],),
     ).fetchone()
     if row is not None:
@@ -83,6 +84,7 @@ def _refresh_hydration_fields(conn: sqlite3.Connection, article: dict) -> None:
             article["excerpt"],
             article["hydrated_at"],
             article["hydrate_failed_at"],
+            article["hydrate_attempts"],
             article["published_at"],
         ) = row
 
@@ -90,7 +92,8 @@ def _refresh_hydration_fields(conn: sqlite3.Connection, article: dict) -> None:
 def _needs_article_hydration(article: dict) -> bool:
     return (
         article["origin"] == "feed" and article["hydrated_at"] is None
-        and article["hydrate_failed_at"] is None and needs_full_text(article["content_html"])
+        and retry_due(article["hydrate_failed_at"], article["hydrate_attempts"])
+        and needs_full_text(article["content_html"])
     )
 
 
@@ -103,7 +106,7 @@ def _load_article(conn: sqlite3.Connection, user_id: int | None, article_id: int
     # full-text network fetch or database write. Signed-in readers retain
     # the existing fallback for items missed by refresh-time hydration.
     # hydrate_article would return immediately for an article already
-    # hydrated (or already failed) — the usual case once refresh-time
+    # hydrated (or failed and not yet due a retry) — the usual case once refresh-time
     # hydration has run — so skip the worker thread and its fresh
     # connection rather than paying for a no-op.
     if user_id is not None and _needs_article_hydration(article):

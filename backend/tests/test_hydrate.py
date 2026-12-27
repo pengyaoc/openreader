@@ -1,5 +1,5 @@
-"""Tests for lazy, per-article full-text hydration: fetch + extract only
-happens once, on demand, with a summary fallback on any failure.
+"""Tests for per-article full-text hydration: fetch + extract succeeds at
+most once, with a summary fallback on failure and retries on a backoff.
 """
 from pathlib import Path
 
@@ -470,3 +470,122 @@ def test_client_fetcher_decodes_gb2312_html_without_charset_header():
         html = _client_fetcher(client)("https://www.dapenti.com/blog/more.asp?name=xilei&id=1", 5.0)
     assert "喷嚏图卦完整正文内容" in html
     assert "\ufffd" not in html
+
+
+# --- Retries (2026-12-26) ---------------------------------------------------
+# A failed fetch used to be final. It's now retried on a backoff, so a
+# timeout or a page fetched before the site finished publishing it doesn't
+# leave the article empty for good.
+
+def _age_failure(conn, article_id, delta):
+    from datetime import UTC, datetime
+
+    conn.execute(
+        "UPDATE articles SET hydrate_failed_at = ? WHERE id = ?",
+        ((datetime.now(UTC) - delta).isoformat(), article_id),
+    )
+    conn.commit()
+
+
+def test_hydrate_pending_retries_a_failure_once_its_backoff_passes(tmp_path):
+    from datetime import timedelta
+
+    conn = connect(tmp_path / "reader.db")
+    init_schema(conn)
+    source_id = seed_source(conn, "s1")
+    article_id = seed_pending_article(conn, source_id, "g1")
+    page_html = (FIXTURES / "article_page.html").read_text()
+
+    def failing(url, timeout):
+        raise ConnectionError("timed out")
+
+    hydrate_pending(conn, {"s1": True}, fetcher=failing)
+    _age_failure(conn, article_id, timedelta(minutes=16))
+
+    assert hydrate_pending(conn, {"s1": True}, fetcher=lambda u, t: page_html) == 1
+    row = conn.execute(
+        "SELECT hydrated_at, hydrate_attempts, length(content_html) FROM articles WHERE id = ?", (article_id,)
+    ).fetchone()
+    assert row[0] is not None and row[1] == 2 and row[2] > 0
+
+
+def test_hydrate_pending_gives_up_after_max_attempts(tmp_path):
+    from datetime import timedelta
+
+    conn = connect(tmp_path / "reader.db")
+    init_schema(conn)
+    source_id = seed_source(conn, "s1")
+    article_id = seed_pending_article(conn, source_id, "g1")
+    calls = []
+
+    def failing(url, timeout):
+        calls.append(url)
+        raise ConnectionError("timed out")
+
+    for _ in range(6):
+        hydrate_pending(conn, {"s1": True}, fetcher=failing)
+        _age_failure(conn, article_id, timedelta(days=1))
+
+    assert len(calls) == 4
+    assert conn.execute("SELECT hydrate_attempts FROM articles WHERE id = ?", (article_id,)).fetchone()[0] == 4
+
+
+def test_failure_recorded_before_attempt_counting_is_retried(tmp_path):
+    """Rows that failed before hydrate_attempts existed have a
+    hydrate_failed_at and a count of 0; they get the remaining retries."""
+    conn = connect(tmp_path / "reader.db")
+    init_schema(conn)
+    article_id = seed_article(conn)
+    conn.execute(
+        "UPDATE articles SET hydrate_failed_at = '2026-12-01T00:00:00+00:00' WHERE id = ?", (article_id,)
+    )
+    conn.commit()
+    page_html = (FIXTURES / "article_page.html").read_text()
+
+    result = hydrate_article(conn, article_id, fetch_full_text=True, fetcher=lambda u, t: page_html)
+
+    assert result["content_html"]
+    assert conn.execute("SELECT hydrate_attempts FROM articles WHERE id = ?", (article_id,)).fetchone()[0] == 2
+
+
+def test_on_open_does_not_refetch_before_backoff(tmp_path):
+    conn = connect(tmp_path / "reader.db")
+    init_schema(conn)
+    article_id = seed_article(conn)
+    calls = []
+
+    def failing(url, timeout):
+        calls.append(url)
+        raise ConnectionError("timed out")
+
+    hydrate_article(conn, article_id, fetch_full_text=True, fetcher=failing)
+    hydrate_article(conn, article_id, fetch_full_text=True, fetcher=failing)
+
+    assert len(calls) == 1
+
+
+def test_fetch_failure_is_logged_with_its_cause(tmp_path, caplog):
+    conn = connect(tmp_path / "reader.db")
+    init_schema(conn)
+    article_id = seed_article(conn, url="https://example.com/slow")
+
+    def failing(url, timeout):
+        raise TimeoutError("read timed out")
+
+    with caplog.at_level("WARNING", logger="reader.hydrate"):
+        hydrate_article(conn, article_id, fetch_full_text=True, fetcher=failing)
+
+    text = caplog.text
+    assert "https://example.com/slow" in text and "TimeoutError" in text and "read timed out" in text
+    assert "attempt 1 failed" in text
+
+
+def test_empty_extraction_is_logged(tmp_path, caplog):
+    conn = connect(tmp_path / "reader.db")
+    init_schema(conn)
+    article_id = seed_article(conn, url="https://example.com/empty")
+
+    with caplog.at_level("WARNING", logger="reader.hydrate"):
+        hydrate_article(conn, article_id, fetch_full_text=True, fetcher=lambda u, t: "<html><body></body></html>")
+
+    assert "no content extracted from https://example.com/empty" in caplog.text

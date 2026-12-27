@@ -117,7 +117,7 @@ _ARTICLE_COLUMNS = (
     "id", "source_id", "guid", "url", "canonical_url", "title", "author",
     "published_at", "fetched_at", "excerpt", "content_html", "top_image_path",
     "matched_rule", "origin",
-    "hydrated_at", "hydrate_failed_at",
+    "hydrated_at", "hydrate_failed_at", "hydrate_attempts",
     "llm_summary_html", "llm_summary_at",
 )
 

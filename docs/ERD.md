@@ -150,7 +150,8 @@ erDiagram
         text matched_rule "which include/exclude rule let this through"
         text origin "feed | email"
         text hydrated_at "lazy full-text fetch completed"
-        text hydrate_failed_at "lazy full-text fetch failed (suppresses retry)"
+        text hydrate_failed_at "last failed full-text fetch (retried on a backoff)"
+        int hydrate_attempts "full-text fetch attempts; gives up at 4"
         text llm_summary_at
         text content_html "sanitized, images rewritten through /api/img; LAST by design"
         text llm_summary_html "sanitized; cached forever once generated; LAST by design"
@@ -317,10 +318,14 @@ refresh — fewer logins, indistinguishable from a normal mail client. As of
 those sources, not one per source — see the "one shared SEARCH/FETCH pass"
 entry below. See docs/WORKLOG.md, 2026-08-13 and 2026-08-14.
 
-**Full-text extraction is once-ever, and (as of 2026-08-14) mostly
-happens during refresh, not on open.** `hydrated_at`/`hydrate_failed_at`
-make it a strict once-ever operation with a hard 5s timeout that falls
-back to the feed's own summary rather than erroring. Originally purely
+**Full-text extraction succeeds at most once, and (as of 2026-08-14) mostly
+happens during refresh, not on open.** A stored `hydrated_at` ends it; each
+fetch has a hard 5s timeout that falls back to the feed's own summary rather
+than erroring. Until 2026-12-26 a failure was final too; now
+`hydrate_failed_at` is the last failure's time and `hydrate_attempts` counts
+tries, and a failed article is retried 15 min, 1 h and 6 h after its
+successive failures, then given up on after 4 attempts. Each failure is
+logged (`HYDRATE ...` on stderr) with its URL and cause. Originally purely
 lazy (fetched only on `GET /api/articles/:id`, paying a live ~5s cost on
 first open); `refresh_all` now also calls `hydrate_pending` at the end of
 each refresh, hydrating up to 100 eligible articles per source-scoped

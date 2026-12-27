@@ -70,6 +70,7 @@ CREATE TABLE IF NOT EXISTS articles (
     origin TEXT NOT NULL DEFAULT 'feed',
     hydrated_at TEXT,
     hydrate_failed_at TEXT,
+    hydrate_attempts INTEGER NOT NULL DEFAULT 0,
     llm_summary_at TEXT,
     content_html TEXT,
     llm_summary_html TEXT,
@@ -185,6 +186,10 @@ def init_schema(conn: sqlite3.Connection) -> None:
     conn.commit()
     _add_column_if_missing(conn, "articles", "llm_summary_html", "TEXT")
     _add_column_if_missing(conn, "articles", "llm_summary_at", "TEXT")
+    # Full-text fetch retries, 2026-12-26: hydrate_failed_at used to be a
+    # permanent "never try again"; it's now the time of the last failed
+    # attempt, and this counts attempts for the backoff in ingest/hydrate.py.
+    _add_column_if_missing(conn, "articles", "hydrate_attempts", "INTEGER NOT NULL DEFAULT 0")
     # Topic-generation removal, 2026-08-14 (see docs/WORKLOG.md) — confirmed
     # zero rows in `jobs` and zero origin='llm' articles in production
     # before dropping, so this is a clean removal, not a lossy one. Both

@@ -2,9 +2,9 @@
 
 Two entry points:
   hydrate_article  — synchronous, one article, backs GET /api/articles/:id's
-                      passive on-open hydration. Fetches at most once ever — a stored
-                      hydrated_at or hydrate_failed_at short-circuits every
-                      call after the first, whether it succeeded or not.
+                      passive on-open hydration. A stored hydrated_at
+                      short-circuits every later call; a failure is retried
+                      on a backoff (see retry_due) up to _MAX_ATTEMPTS.
   hydrate_pending   — batch, run after a refresh so most articles are
                       already hydrated by the time a user opens them,
                       instead of paying a live ~5s fetch inline on GET.
@@ -14,11 +14,12 @@ Two entry points:
 from __future__ import annotations
 
 import concurrent.futures
+import logging
 import re
 import sqlite3
 import threading
 import traceback
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Callable
 
@@ -73,6 +74,89 @@ _HYDRATE_CONCURRENCY = 10
 # unbounded batch of HTTP fetches. Anything left over gets picked up by the
 # next refresh, or lazily on open same as before this change.
 _HYDRATE_BATCH_LIMIT = 100
+
+
+# Retries, 2026-12-26. hydrate_failed_at used to mean "never try again",
+# so one timeout or a page fetched seconds before the site had finished
+# publishing it left the article empty for good. It's now the time of the
+# last failed attempt; the next one is due after _RETRY_BACKOFF[n - 1]
+# following the n-th failure, and after _MAX_ATTEMPTS failures it stops.
+_MAX_ATTEMPTS = 4
+_RETRY_BACKOFF = (timedelta(minutes=15), timedelta(hours=1), timedelta(hours=6))
+
+_log = logging.getLogger("reader.hydrate")
+
+
+def _failed_attempts(hydrate_failed_at: str | None, attempts: int | None) -> int:
+    """Failures so far. A row that failed before hydrate_attempts existed
+    has a hydrate_failed_at but a count of 0, and counts as one failure."""
+    if hydrate_failed_at is None:
+        return attempts or 0
+    return max(attempts or 0, 1)
+
+
+def retry_due(hydrate_failed_at: str | None, attempts: int | None, now: datetime | None = None) -> bool:
+    """Whether an unhydrated article may be fetched now: it has never
+    failed, or its last failure's backoff has passed and it has attempts
+    left."""
+    if hydrate_failed_at is None:
+        return True
+    failures = _failed_attempts(hydrate_failed_at, attempts)
+    if failures >= _MAX_ATTEMPTS:
+        return False
+    try:
+        failed_at = datetime.fromisoformat(hydrate_failed_at)
+    except ValueError:
+        return True
+    if failed_at.tzinfo is None:
+        failed_at = failed_at.replace(tzinfo=UTC)
+    return (now or datetime.now(UTC)) - failed_at >= _RETRY_BACKOFF[failures - 1]
+
+
+def _record_result(
+    conn: sqlite3.Connection,
+    article_id: int,
+    attempts: int,
+    hydrate_failed_at: str | None,
+    extracted: str,
+    page_date: str | None,
+) -> bool:
+    """Writes one fetch's outcome. Guarded on the hydrate_attempts value
+    read before fetching: if an on-open fetch and a batch fetch raced, the
+    first result written stays and the stale one is dropped. Returns
+    whether this write landed."""
+    now = datetime.now(UTC).isoformat()
+    next_attempts = _failed_attempts(hydrate_failed_at, attempts) + 1
+    guard = "WHERE id = ? AND hydrated_at IS NULL AND hydrate_attempts = ?"
+    if extracted:
+        excerpt = plain_text_excerpt(extracted, limit=EXCERPT_LIMIT)
+        if page_date:
+            cur = conn.execute(
+                f"""UPDATE articles SET content_html = ?, excerpt = ?, hydrated_at = ?, published_at = ?,
+                       hydrate_attempts = ? {guard}""",
+                (extracted, excerpt, now, page_date, next_attempts, article_id, attempts),
+            )
+        else:
+            cur = conn.execute(
+                f"""UPDATE articles SET content_html = ?, excerpt = ?, hydrated_at = ?,
+                       hydrate_attempts = ? {guard}""",
+                (extracted, excerpt, now, next_attempts, article_id, attempts),
+            )
+    else:
+        cur = conn.execute(
+            f"UPDATE articles SET hydrate_failed_at = ?, hydrate_attempts = ? {guard}",
+            (now, next_attempts, article_id, attempts),
+        )
+        if cur.rowcount:
+            if next_attempts >= _MAX_ATTEMPTS:
+                _log.warning("HYDRATE article %s: giving up after %d attempts", article_id, next_attempts)
+            else:
+                _log.warning(
+                    "HYDRATE article %s: attempt %d failed, retrying in %s",
+                    article_id, next_attempts, _RETRY_BACKOFF[next_attempts - 1],
+                )
+    conn.commit()
+    return bool(cur.rowcount)
 
 
 _shared_client: httpx.Client | None = None
@@ -134,9 +218,13 @@ def _fetch_and_extract_with_date(
         extracted = proxy_image_urls(
             extract_readable(page_html, base_url=url, content_selector=content_selector)
         )
-        published_at = extract_published_at(page_html, base_url=url) if (extracted and want_date) else None
+        if not extracted:
+            _log.warning("HYDRATE no content extracted from %s (selector=%r)", url, content_selector)
+            return "", None
+        published_at = extract_published_at(page_html, base_url=url) if want_date else None
         return extracted, published_at
-    except Exception:  # noqa: BLE001 — any failure falls back to the excerpt
+    except Exception as exc:  # noqa: BLE001 — any failure falls back to the excerpt
+        _log.warning("HYDRATE fetch failed for %s: %s: %s", url, type(exc).__name__, exc)
         return "", None
 
 
@@ -165,15 +253,16 @@ def hydrate_article(
     """Returns {"content_html": str} — either the existing/hydrated content,
     or "" to signal the caller should fall back to the stored excerpt."""
     row = conn.execute(
-        "SELECT url, content_html, hydrated_at, hydrate_failed_at, published_at, fetched_at FROM articles WHERE id = ?",
+        """SELECT url, content_html, hydrated_at, hydrate_failed_at, hydrate_attempts, published_at, fetched_at
+           FROM articles WHERE id = ?""",
         (article_id,),
     ).fetchone()
     if row is None:
         return {"content_html": ""}
 
-    url, content_html, hydrated_at, hydrate_failed_at, published_at, fetched_at = row
+    url, content_html, hydrated_at, hydrate_failed_at, attempts, published_at, fetched_at = row
 
-    if hydrated_at is not None or hydrate_failed_at is not None:
+    if hydrated_at is not None or not retry_due(hydrate_failed_at, attempts):
         return {"content_html": content_html or ""}
 
     if not needs_full_text(content_html):
@@ -182,33 +271,12 @@ def hydrate_article(
     if not fetch_full_text or not url:
         return {"content_html": content_html or ""}
 
-    now = datetime.now(UTC).isoformat()
     want_date = published_at is None or (fetched_at is not None and published_at == fetched_at)
     extracted, page_date = _fetch_and_extract_with_date(
         url, timeout, fetcher, content_selector, want_date=want_date
     )
 
-    if extracted:
-        if page_date and want_date:
-            updated = conn.execute(
-                """UPDATE articles SET content_html = ?, excerpt = ?, hydrated_at = ?, published_at = ?
-                   WHERE id = ? AND hydrated_at IS NULL AND hydrate_failed_at IS NULL""",
-                (extracted, plain_text_excerpt(extracted, limit=EXCERPT_LIMIT), now, page_date, article_id),
-            )
-        else:
-            updated = conn.execute(
-                """UPDATE articles SET content_html = ?, excerpt = ?, hydrated_at = ?
-                   WHERE id = ? AND hydrated_at IS NULL AND hydrate_failed_at IS NULL""",
-                (extracted, plain_text_excerpt(extracted, limit=EXCERPT_LIMIT), now, article_id),
-            )
-    else:
-        updated = conn.execute(
-            """UPDATE articles SET hydrate_failed_at = ?
-               WHERE id = ? AND hydrated_at IS NULL AND hydrate_failed_at IS NULL""",
-            (now, article_id),
-        )
-    conn.commit()
-    if updated.rowcount:
+    if _record_result(conn, article_id, attempts, hydrate_failed_at, extracted, page_date if want_date else None):
         return {"content_html": extracted}
 
     # Batch hydration or another open settled the row while we fetched.
@@ -267,22 +335,24 @@ def hydrate_pending(
     placeholders = ", ".join("?" for _ in eligible_keys)
     rows = conn.execute(
         f"""
-        SELECT a.id, a.url, a.content_html, s.key, a.published_at, a.fetched_at
+        SELECT a.id, a.url, a.content_html, s.key, a.published_at, a.fetched_at,
+               a.hydrate_failed_at, a.hydrate_attempts
         FROM articles a
         JOIN sources s ON s.id = a.source_id
         WHERE a.origin = 'feed'
           AND a.hydrated_at IS NULL
-          AND a.hydrate_failed_at IS NULL
+          AND a.hydrate_attempts < ?
           AND (a.content_html IS NULL OR length(a.content_html) < ?)
           AND s.key IN ({placeholders})
         ORDER BY a.published_at DESC
         """,
-        [_TEASER_SCAN_LEN, *eligible_keys],
+        [_MAX_ATTEMPTS, _TEASER_SCAN_LEN, *eligible_keys],
     ).fetchall()
+    now = datetime.now(UTC)
     rows = [
-        (i, u, k, pub is None or (fetched is not None and pub == fetched))
-        for i, u, html, k, pub, fetched in rows
-        if needs_full_text(html)
+        (i, u, k, pub is None or (fetched is not None and pub == fetched), failed_at, attempts)
+        for i, u, html, k, pub, fetched, failed_at, attempts in rows
+        if needs_full_text(html) and retry_due(failed_at, attempts, now)
     ][:limit]
     if not rows:
         return 0
@@ -304,38 +374,20 @@ def hydrate_pending(
                 fetcher,
                 content_selectors.get(key),
                 want_date=want_date,
-            ): (article_id, want_date)
-            for article_id, url, key, want_date in rows
+            ): (article_id, want_date, failed_at, attempts)
+            for article_id, url, key, want_date, failed_at, attempts in rows
             if url
         }
         for fut in concurrent.futures.as_completed(futures):
-            article_id, want_date = futures[fut]
+            article_id, want_date, failed_at, attempts = futures[fut]
             extracted, page_date = fut.result()
-            now = datetime.now(UTC).isoformat()
-            # The hydrated_at/hydrate_failed_at IS NULL guard: an on-open
-            # fetch may have settled this article while its batch fetch was
-            # in flight, and the first result written stays.
-            if extracted:
-                if page_date and want_date:
-                    cur = conn.execute(
-                        """UPDATE articles SET content_html = ?, excerpt = ?, hydrated_at = ?, published_at = ?
-                           WHERE id = ? AND hydrated_at IS NULL AND hydrate_failed_at IS NULL""",
-                        (extracted, plain_text_excerpt(extracted, limit=EXCERPT_LIMIT), now, page_date, article_id),
-                    )
-                else:
-                    cur = conn.execute(
-                        """UPDATE articles SET content_html = ?, excerpt = ?, hydrated_at = ?
-                           WHERE id = ? AND hydrated_at IS NULL AND hydrate_failed_at IS NULL""",
-                        (extracted, plain_text_excerpt(extracted, limit=EXCERPT_LIMIT), now, article_id),
-                    )
-                hydrated += cur.rowcount
-            else:
-                conn.execute(
-                    """UPDATE articles SET hydrate_failed_at = ?
-                       WHERE id = ? AND hydrated_at IS NULL AND hydrate_failed_at IS NULL""",
-                    (now, article_id),
-                )
-            conn.commit()
+            # An on-open fetch may have settled this article while its
+            # batch fetch was in flight; _record_result's guard keeps the
+            # first result written.
+            landed = _record_result(
+                conn, article_id, attempts, failed_at, extracted, page_date if want_date else None
+            )
+            hydrated += bool(extracted) and landed
     return hydrated
 
 
@@ -359,7 +411,7 @@ def hydrate_in_background(
     """Runs hydrate_pending on a daemon thread with its own connection and
     returns at once. Used by POST /api/refresh (2026-10-17) so the response,
     and the new articles in the list, don't wait on up to 100 page fetches.
-    Each article is still fetched at most once. One opened before its batch
+    Failed fetches are retried by later batches on a backoff (retry_due). One opened before its batch
     reaches it falls back to the lazy on-open fetch in GET
     /api/articles/:id, as before batch hydration existed.
 

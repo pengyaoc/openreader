@@ -3837,3 +3837,26 @@ client-side into an empty `<div>`, so there was nothing to show.
 - Sidenote footnotes still render inline; left as is per the request.
 - Validation: 462 backend tests (4 new in `test_extract.py`); rendered the
   live page's new extraction with the reader CSS and checked it.
+
+## 2026-12-26 — Failed full-text fetches are retried, and logged
+
+Article 2502 (喷嚏图卦 20261226) opened empty. Its `web` source stores no
+body, and the one full-text fetch, run by the batch right after a 30.7s
+refresh with 8,429 major page faults (the VM swapping), failed after
+~9-15s, most likely a timeout; the same fetch took 1.2s afterwards.
+`hydrate_failed_at` made that single failure permanent, and the fetch
+path swallowed the exception without logging, so the cause was lost.
+
+- `hydrate_failed_at` is now the last failure's time, and a new
+  `hydrate_attempts` column counts tries. A failed article is retried 15
+  min, 1 h and 6 h after successive failures (`retry_due`), by both the
+  batch and the on-open path, and given up on after 4 attempts. Rows that
+  failed before the column existed count as one failure, so they get the
+  remaining three tries.
+- Writes are guarded on the `hydrate_attempts` value read before the
+  fetch, so a racing on-open and batch fetch still keep the first result.
+- Each failure logs a `HYDRATE` warning with the URL and exception type
+  and message, or the selector when the page yields no content, plus the
+  next retry time or the give-up.
+- Adding the column triggers `_move_bodies_to_row_end`'s one-time table
+  rebuild on startup, keeping the bodies last.
